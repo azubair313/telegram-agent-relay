@@ -191,10 +191,12 @@ the `/tg-reply` command. It does not register an MCP server or a channel, and it
 relay: the relay still runs as a user service from `install.sh`.
 
 ```
-/plugin install telegram-relay
+/plugin marketplace add sylergy-zubair/telegram-agent-relay
+/plugin install telegram-relay@telegram-agent-relay
 ```
 
-Install it from a checkout of this repo, or from the marketplace once it is listed. The plugin's
+The repo is its own marketplace (`.claude-plugin/marketplace.json`). To install from a local
+checkout instead, pass the checkout's path to `/plugin marketplace add`. The plugin's
 `bin/tg-reply` is run by path, so it does not need the service to be running.
 
 ## Running it

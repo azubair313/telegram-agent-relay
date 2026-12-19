@@ -135,6 +135,11 @@ describe("screen classification", () => {
     expect(classifyScreen(PROFILES.codex, "› rerun the tests\n  done\n› Ask Codex to do anything\n").pending).toBe(false);
   });
 
+  test("aider prompt with trailing spaces after erased input is idle and empty", () => {
+    const screen = "Tokens: 1k\n> [telegram] hi\nok\n>        \n";
+    expect(classifyScreen(PROFILES.aider, screen)).toEqual({ busy: false, idle: true, pending: false });
+  });
+
   test("aider has no busy marker", () => {
     expect(classifyScreen(PROFILES.aider, "Tokens: 1k\n> ").busy).toBe(false);
     expect(classifyScreen(PROFILES.aider, "Tokens: 1k\n> ").idle).toBe(true);

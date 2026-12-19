@@ -93,7 +93,7 @@ export const PROFILES: Record<ProfileName, AgentProfile> = {
     commands: ["aider"],
     // Aider prints its output and returns to the prompt; there is no busy marker.
     busy: /(?!)/,
-    idle: /^> ?$/m,
+    idle: /^>[^\S\n]*$/m,
     pending: /^> (.+?)\s*$/,
     signature: /\baider v\d/i,
     submitKey: "Enter",
