@@ -121,6 +121,20 @@ describe("screen classification", () => {
     expect(classifyScreen(PROFILES["claude-code"], CLAUDE_RULED_BUSY)).toEqual({ busy: true, idle: true, pending: false });
   });
 
+  test("claude-code: the queued-messages hint in an empty prompt while busy is not pending", () => {
+    // Captured from Claude Code 2.1.353 after a message was typed while it was busy.
+    const screen = [
+      "❯ [telegram] hello real claude",
+      "❯ [telegram] second while busy",
+      "  ⎿  Queued · ctrl+x ctrl+s to send now",
+      RULE,
+      `❯${NBSP}Press up to edit queued messages`,
+      RULE,
+      "  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt",
+    ].join("\n");
+    expect(classifyScreen(PROFILES["claude-code"], screen)).toEqual({ busy: true, idle: true, pending: false });
+  });
+
   test("claude-code: scrollback alone, with no live prompt, is not idle", () => {
     const st = classifyScreen(PROFILES["claude-code"], "❯ reply with just the word ok\n● ok\n");
     expect(st).toEqual({ busy: false, idle: false, pending: false });
@@ -155,6 +169,13 @@ describe("screen classification", () => {
   test("aider: a submitted line with output below it is busy, not pending", () => {
     expect(classifyScreen(PROFILES.aider, "> [telegram] hi\n\nWorking on it")).toEqual({ busy: true, idle: false, pending: false });
     expect(classifyScreen(PROFILES.aider, "> [telegram] hi\n\n").pending).toBe(true);
+  });
+
+  test("aider: a prompt near the top of a tall pane is still seen past the blank rows below it", () => {
+    const blank = Array.from({ length: SCREEN_TAIL_LINES + 10 }, () => "").join("\n");
+    const screen = `Aider v0.86.1\nMain model: test\n> \n${blank}`;
+    expect(classifyScreen(PROFILES.aider, screen)).toEqual({ busy: false, idle: true, pending: false });
+    expect(detectProfile("python3", screen)?.name).toBe("aider");
   });
 
   test("aider has no busy marker", () => {

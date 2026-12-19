@@ -62,7 +62,7 @@ export const PROFILES: Record<ProfileName, AgentProfile> = {
     // no-break space; submitted lines in the scrollback use a plain space.
     idle: /^\s*(?:[│|]\s?[>❯]|❯\u00a0)/m,
     pending: /^\s*(?:[│|]\s?[>❯] ?|❯\u00a0)(.*?)\s*[│|]?\s*$/,
-    placeholder: /^Try ".*"$/,
+    placeholder: /^(?:Try ".*"|Press up to edit queued messages)$/,
     signature: /Claude Code/,
     submitKey: "Enter",
     typesWhileBusy: true,
@@ -128,7 +128,11 @@ export interface ScreenState {
 }
 
 function tail(screen: string): string[] {
-  return screen.split("\n").slice(-SCREEN_TAIL_LINES);
+  // capture-pane prints the blank rows below the cursor; drop them so a prompt
+  // near the top of a tall pane stays in the tail.
+  const lines = screen.split("\n");
+  while (lines.length > 0 && /^[ \t\r]*$/.test(lines[lines.length - 1]!)) lines.pop();
+  return lines.slice(-SCREEN_TAIL_LINES);
 }
 
 /** Read the busy, idle and pending state of one screen for one profile. */
