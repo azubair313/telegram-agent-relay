@@ -126,11 +126,11 @@ async function main(): Promise<number> {
     }
   }, TYPING_TICK_MS);
 
-  // Attachment clean-up: on start and once a day, delete files older than 30 days.
+  // Attachment clean-up: on start and once a day, delete files older than 7 days.
   const cleanup = () => {
     try {
       const removed = cleanupOldFiles(cfg.filesDir, deps.now());
-      if (removed > 0) log(`clean-up: removed ${removed} saved file(s) older than 30 days`);
+      if (removed > 0) log(`clean-up: removed ${removed} saved file(s) older than 7 days`);
     } catch (err) {
       log(`clean-up failed: ${(err as Error).message}`);
     }

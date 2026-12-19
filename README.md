@@ -120,7 +120,7 @@ firstmate gets one line per file with the saved path:
   dropped before any download.
 - **Delivery:** the line follows the same rules as text: the composer wait, and the firstmate
   inbox when the session is down. The file is saved before the line is queued.
-- **Clean-up:** on start and once a day, saved files older than 30 days (by modification
+- **Clean-up:** on start and once a day, saved files older than 7 days (by modification
   time) are deleted, and day folders left empty are removed. Nothing outside `files/` is touched.
 - **Not read by the relay:** the relay never opens a file. Firstmate reads the file at the path.
 - **Secrets:** the bot token and the Telegram file URL (which contains the token) never appear

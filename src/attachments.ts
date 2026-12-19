@@ -18,7 +18,7 @@ import type { TgMessage, TgPhotoSize } from "./telegram.ts";
 export const ATTACHMENT_LIMIT_BYTES = 20 * 1024 * 1024;
 
 /** Saved files older than this are deleted by clean-up. */
-export const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+export const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Longest file name kept from the sender, extension included, before the message id prefix. */
 export const MAX_NAME_LENGTH = 100;

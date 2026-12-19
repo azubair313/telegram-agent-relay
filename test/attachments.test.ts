@@ -128,7 +128,8 @@ describe("saving", () => {
 });
 
 describe("clean-up age", () => {
-  test("deletes files older than 30 days, keeps newer ones, and touches nothing else", () => {
+  test("deletes files older than 7 days, keeps newer ones, and touches nothing else", () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
     const oldDay = join(files, "2026-11-01");
     const newDay = join(files, DAY);
     mkdirSync(oldDay, { recursive: true });
@@ -137,8 +138,10 @@ describe("clean-up age", () => {
     const fresh = join(newDay, "2-fresh.pdf");
     writeFileSync(old, "old");
     writeFileSync(fresh, "fresh");
-    const oldTime = (NOW - RETENTION_MS - 60_000) / 1000;
-    const freshTime = (NOW - RETENTION_MS + 60_000) / 1000;
+    expect(RETENTION_MS).toBe(7 * DAY_MS);
+    // 8 days old is past the 7-day retention: deleted. 6 days old is inside it: kept.
+    const oldTime = (NOW - 8 * DAY_MS) / 1000;
+    const freshTime = (NOW - 6 * DAY_MS) / 1000;
     utimesSync(old, oldTime, oldTime);
     utimesSync(fresh, freshTime, freshTime);
 
