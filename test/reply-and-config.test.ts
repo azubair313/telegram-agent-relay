@@ -6,7 +6,7 @@ import { redact, readTokenFromEnvFile } from "../src/config.ts";
 import { BotApi, TelegramError } from "../src/telegram.ts";
 import { resolveReplyTarget, sendReply } from "../src/reply.ts";
 import { StateStore } from "../src/state.ts";
-import { voiceConfig, awsArgs, readSetting } from "../src/transcribe.ts";
+import { bedrockConfig as voiceConfig, awsArgs, readSetting } from "../src/voice/bedrock.ts";
 import { FakeApi } from "./fakes.ts";
 
 const TOKEN = "123456:SECRET-TOKEN-VALUE";

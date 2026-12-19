@@ -7,11 +7,11 @@ import { cleanupOldFiles } from "./attachments.ts";
 import { readFileSync } from "node:fs";
 import { loadConfig, redact, requireSessionTarget, type Config } from "./config.ts";
 import { FirstmateInbox } from "./inbox.ts";
-import { handleUpdate, type RelayDeps } from "./relay.ts";
+import { handleUpdate, VOICE_TIMEOUT_MS, type RelayDeps } from "./relay.ts";
 import { FirstmateSession } from "./session.ts";
 import { StateStore, processAlive } from "./state.ts";
 import { BotApi, TelegramError } from "./telegram.ts";
-import { toolsAvailable, transcribeOgg, voiceConfig } from "./transcribe.ts";
+import { selectVoice } from "./voice/select.ts";
 
 const TYPING_TICK_MS = 4_000;
 const CONFLICT_BACKOFF_MS = 30_000;
@@ -74,6 +74,10 @@ async function main(): Promise<number> {
   });
   const inbox = new FirstmateInbox(cfg.fmHome);
 
+  // Voice is chosen once at start from relay.env (VOICE_BACKEND). Restart after changing it.
+  const voice = selectVoice(cfg.fmHome);
+  log(`voice: ${voice.label}${voice.ok ? "" : ` (unavailable: ${voice.reason})`}`);
+
   const deps: RelayDeps = {
     api,
     session,
@@ -81,17 +85,12 @@ async function main(): Promise<number> {
     state,
     filesDir: cfg.filesDir,
     allowlist: () => readAllowlist(cfg.accessFile),
-    voiceUnavailable: () => {
-      const v = voiceConfig(cfg.fmHome);
-      if (!v.ok) return v.reason;
-      return toolsAvailable();
+    voiceUnavailable: () => (voice.ok ? (voice.backend ? null : "voice notes are off") : voice.reason),
+    transcribe: (audio, signal) => {
+      if (!voice.ok || !voice.backend) throw new Error("voice notes are off");
+      return voice.backend.transcribe(audio, signal);
     },
-    transcribe: async (fileId) => {
-      const v = voiceConfig(cfg.fmHome);
-      if (!v.ok) throw new Error(v.reason);
-      const audio = await api.downloadFileByFileId(fileId);
-      return transcribeOgg(audio, v.config);
-    },
+    voiceTimeoutMs: VOICE_TIMEOUT_MS,
     log,
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -104,6 +103,7 @@ async function main(): Promise<number> {
   let stopping = false;
   const shutdown = () => {
     stopping = true;
+    if (voice.ok) voice.backend?.close();
     state.removePid();
     log("stopped");
     process.exit(0);

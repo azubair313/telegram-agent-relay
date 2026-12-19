@@ -8,7 +8,10 @@ export class FakeApi implements TelegramApi {
   sent: { chatId: number | string; text: string }[] = [];
   typing: (number | string)[] = [];
   updates: TgUpdate[] = [];
+  /** Bytes per file id. An id not listed here downloads as one byte, unless it is in failIds. */
   files = new Map<string, Uint8Array>();
+  /** File ids whose download fails. */
+  failIds = new Set<string>();
   /** Every file id asked for, so tests can prove a file was never downloaded. */
   downloads: string[] = [];
 
@@ -25,9 +28,8 @@ export class FakeApi implements TelegramApi {
   }
   async downloadFileByFileId(fileId: string): Promise<Uint8Array> {
     this.downloads.push(fileId);
-    const f = this.files.get(fileId);
-    if (!f) throw new Error(`no file ${fileId}`);
-    return f;
+    if (this.failIds.has(fileId)) throw new Error(`no file ${fileId}`);
+    return this.files.get(fileId) ?? new Uint8Array([0]);
   }
 }
 

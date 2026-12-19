@@ -6,6 +6,7 @@ import { isAllowed, parseAllowlist, readAllowlist } from "../src/allowlist.ts";
 import { handleUpdate, MARK, waitForEmptyComposer, type RelayDeps } from "../src/relay.ts";
 import { splitMessage, TELEGRAM_LIMIT } from "../src/split.ts";
 import { StateStore } from "../src/state.ts";
+import { VoiceError } from "../src/voice/types.ts";
 import { FakeApi, FakeInbox, FakeSession, textUpdate, voiceUpdate } from "./fakes.ts";
 
 const OWNER = 111111;
@@ -37,6 +38,7 @@ function deps(over: Partial<RelayDeps> & { session?: FakeSession; api?: FakeApi;
     allowlist: () => new Set([String(OWNER)]),
     voiceUnavailable: () => "no speech-to-text model is configured",
     transcribe: async () => "spoken words",
+    voiceTimeoutMs: 120_000,
     log: (l) => logs.push(l),
     now: () => clock,
     // Fake sleep advances the clock, so waits are instant and deterministic.
@@ -180,19 +182,126 @@ describe("handleUpdate", () => {
     expect(inbox.notes.length).toBe(1);
   });
 
-  test("voice note with no transcriber: short reply, nothing injected", async () => {
+  test("voice note with no transcriber: short reply, nothing injected, nothing downloaded", async () => {
     const { d, session, api } = deps();
     await handleUpdate(voiceUpdate(40, OWNER, "f1"), d);
     expect(session.injected).toEqual([]);
+    expect(api.downloads).toEqual([]);
     expect(api.sent.map((s) => s.text)).toEqual([
       "Voice notes unavailable: nothing was sent to firstmate.",
     ]);
   });
 
-  test("voice note with a transcriber: transcript is injected with the mark", async () => {
-    const { d, session } = deps({ voiceUnavailable: () => null, transcribe: async (id) => `heard ${id}` });
+  test("voice set to none: same reply as no transcriber", async () => {
+    const { d, session, api } = deps({ voiceUnavailable: () => "voice notes are off" });
+    await handleUpdate(voiceUpdate(42, OWNER, "f1"), d);
+    expect(session.injected).toEqual([]);
+    expect(api.sent[0].text).toBe("Voice notes unavailable: nothing was sent to firstmate.");
+  });
+
+  test("voice note: transcript injected as (voice) and echoed back to the sender", async () => {
+    const api = new FakeApi();
+    api.files.set("f2", new Uint8Array([1, 2, 3]));
+    let received: Uint8Array | undefined;
+    const { d, session } = deps({
+      api,
+      voiceUnavailable: () => null,
+      transcribe: async (audio) => {
+        received = audio;
+        return "heard this";
+      },
+    });
     await handleUpdate(voiceUpdate(41, OWNER, "f2"), d);
-    expect(session.injected).toEqual([`${MARK}heard f2`]);
+    expect(received).toEqual(new Uint8Array([1, 2, 3]));
+    expect(session.injected).toEqual([`${MARK}(voice) heard this`]);
+    expect(api.sent.map((s) => s.text)).toEqual(["Heard: heard this"]);
+  });
+
+  test("voice transcript is flattened to one line before injection", async () => {
+    const { d, session } = deps({ voiceUnavailable: () => null, transcribe: async () => "line one\nline two" });
+    await handleUpdate(voiceUpdate(43, OWNER, "f3"), d);
+    expect(session.injected).toEqual([`${MARK}(voice) line one - line two`]);
+  });
+
+  test("voice transcription failure: short reason sent, nothing injected", async () => {
+    const { d, session, api } = deps({
+      voiceUnavailable: () => null,
+      transcribe: async () => {
+        throw new VoiceError("transcription failed: model crashed");
+      },
+    });
+    await handleUpdate(voiceUpdate(44, OWNER, "f4"), d);
+    expect(session.injected).toEqual([]);
+    expect(api.sent.map((s) => s.text)).toEqual([
+      "Voice note could not be transcribed (transcription failed: model crashed): nothing was sent to firstmate.",
+    ]);
+  });
+
+  test("unexpected transcriber error: generic reason, nothing injected", async () => {
+    const { d, session, api } = deps({
+      voiceUnavailable: () => null,
+      transcribe: async () => {
+        throw new Error("secret-ish internal detail");
+      },
+    });
+    await handleUpdate(voiceUpdate(45, OWNER, "f5"), d);
+    expect(session.injected).toEqual([]);
+    expect(api.sent[0].text).toBe(
+      "Voice note could not be transcribed (transcription failed): nothing was sent to firstmate.",
+    );
+  });
+
+  test("voice timeout: transcriber is aborted, sender told, nothing injected", async () => {
+    let aborted = false;
+    const { d, session, api } = deps({
+      voiceUnavailable: () => null,
+      voiceTimeoutMs: 20,
+      transcribe: (_audio, signal) =>
+        new Promise<string>(() => {
+          signal.addEventListener("abort", () => {
+            aborted = true;
+          });
+        }),
+    });
+    await handleUpdate(voiceUpdate(46, OWNER, "f6"), d);
+    expect(aborted).toBe(true);
+    expect(session.injected).toEqual([]);
+    expect(api.sent[0].text).toContain("could not be transcribed (timed out after 0.02 s)");
+    expect(api.sent[0].text).toContain("nothing was sent to firstmate");
+  });
+
+  test("empty transcript is a failure, not an empty injection", async () => {
+    const { d, session, api } = deps({ voiceUnavailable: () => null, transcribe: async () => "   " });
+    await handleUpdate(voiceUpdate(47, OWNER, "f7"), d);
+    expect(session.injected).toEqual([]);
+    expect(api.sent[0].text).toContain("came back empty");
+  });
+
+  test("voice download failure: reported, nothing injected", async () => {
+    const api = new FakeApi();
+    api.failIds.add("missing");
+    const { d, session } = deps({ api, voiceUnavailable: () => null });
+    await handleUpdate(voiceUpdate(48, OWNER, "missing"), d);
+    expect(session.injected).toEqual([]);
+    expect(api.sent[0].text).toBe("Voice note could not be downloaded: nothing was sent to firstmate.");
+  });
+
+  test("non-allowlisted sender's voice note is never downloaded or transcribed", async () => {
+    const api = new FakeApi();
+    api.files.set("f8", new Uint8Array([9]));
+    let transcribed = 0;
+    const { d, session } = deps({
+      api,
+      voiceUnavailable: () => null,
+      transcribe: async () => {
+        transcribed++;
+        return "x";
+      },
+    });
+    await handleUpdate(voiceUpdate(49, STRANGER, "f8"), d);
+    expect(api.downloads).toEqual([]);
+    expect(transcribed).toBe(0);
+    expect(session.injected).toEqual([]);
   });
 
   test("/status answers from firstmate status and injects nothing", async () => {

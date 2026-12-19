@@ -15,9 +15,10 @@ Behaviour:
   queued instead.
 - **Session down:** the message goes to the firstmate inbox with `fm-inbox.sh note`, and
   the sender is told it is queued.
-- **Voice notes:** transcribed with the same Bedrock call `bin/fm-inbox.sh say` uses,
-  configured by the same `config/inbox-*` files. With no transcriber configured, the
-  reply is "Voice notes unavailable" and nothing is injected.
+- **Voice notes:** transcribed by the backend chosen in `relay.env` (`VOICE_BACKEND`: off,
+  local Whisper, a cloud Whisper service, or Bedrock). The sender gets the transcript back
+  as `Heard: …`, and firstmate gets `[telegram] (voice) <text>`. With voice off, the reply is
+  "Voice notes unavailable" and nothing is injected. See [Voice notes](#voice-notes).
 - **Attachments:** photos, documents, video and audio are downloaded, saved and
   announced to firstmate by path. See [Attachments](#attachments).
 - **`/status`:** answered from `fm-inbox.sh status`. Nothing is injected.
@@ -33,8 +34,9 @@ The bot token is read at runtime from `~/.claude/channels/telegram/.env`
 
 - Bun (`~/.bun/bin/bun`, version 1.4 or later).
 - tmux. The primary firstmate session runs in a tmux pane.
-- For voice notes only: `ffmpeg` and the `aws` CLI, plus `config/inbox-region` and
-  `config/inbox-stt-model` in the firstmate home.
+- For voice notes only, one of: local Whisper needs a user-space venv (`scripts/install-voice.sh`,
+  no sudo, no ffmpeg); a cloud service needs an API key in the environment; Bedrock needs `ffmpeg`,
+  the `aws` CLI, and `config/inbox-region` and `config/inbox-stt-model` in the firstmate home.
 
 ## Location
 
@@ -55,6 +57,15 @@ tmux list-panes -a                            # find the primary session's pane
 
 Put the target in `FM_SUPERVISOR_TARGET`, e.g. `firstmate:0`. The relay refuses to start
 without it, so it cannot type into the wrong pane.
+
+Voice notes are optional. Set them up with the script, which prints the `relay.env` lines to add:
+
+```sh
+scripts/install-voice.sh                                  # asks: off, local Whisper, or cloud
+scripts/install-voice.sh --backend whisper-local --model small
+```
+
+See [Voice notes](#voice-notes) for the choices and their trade-offs.
 
 ## Start
 
@@ -126,6 +137,55 @@ firstmate gets one line per file with the saved path:
 - **Secrets:** the bot token and the Telegram file URL (which contains the token) never appear
   in a log, a line, or a saved path.
 
+## Voice notes
+
+A voice note sent to the bot is transcribed, the transcript is sent back to the sender
+(`Heard: …`), and firstmate gets one line: `[telegram] (voice) <text>`. Only the allowlisted
+user's voice notes are downloaded. A note that cannot be transcribed is reported and nothing
+is injected.
+
+The backend is a setting, not code. Choose it in `relay.env`, then restart the relay:
+
+| `VOICE_BACKEND` | What it does | Settings |
+| --- | --- | --- |
+| `none` | Voice off. The reply is "Voice notes unavailable". **The default for new installs.** | none |
+| `whisper-local` | faster-whisper on this machine, CPU, int8. The model loads once in a helper process. | `WHISPER_MODEL` (`small` default, or `medium`); `WHISPER_LANGUAGE` (unset or `auto` detects it) |
+| `openai-compatible` | A cloud service with the OpenAI transcription API, e.g. Groq or OpenAI. | `VOICE_API_BASE`, `VOICE_API_MODEL`, `VOICE_API_KEY_ENV` (the **name** of the variable that holds the key) |
+| `bedrock` | The same AWS path as `bin/fm-inbox.sh say`. | the `config/inbox-*` files of the firstmate home; needs `ffmpeg` and `aws` |
+
+If `VOICE_BACKEND` is not set at all, the relay uses `bedrock` when the firstmate home already
+has speech-to-text config, as it did before this setting existed. Otherwise voice is off.
+
+**Trade-offs**
+
+- **Speed.** Measured: `whisper-local` with `small` took about 5 s for an 11 s note on 6 CPU
+  cores (about 5 s for later notes), and about 8 s for the first note after a start, which loads
+  the model. `medium` is slower; it was not measured here. A cloud service needs no local CPU.
+- **Accuracy for non-English.** `small` is the fast choice and is tested on English. `medium` is
+  the choice for Bangla and Urdu, at the cost of speed. Accuracy for those languages was not
+  measured here.
+- **Privacy.** `whisper-local` keeps the audio on this server. `openai-compatible` and the cloud
+  service send each note to that provider. `bedrock` sends it to AWS.
+- **Cost.** Local Whisper and the venv cost nothing to run. The cloud services and Bedrock bill per
+  minute of audio, on your own account.
+
+**Local Whisper, in detail**
+
+- `scripts/install-voice.sh --backend whisper-local --model small|medium` creates the venv at
+  `~/.local/share/telegram-relay/whisper-venv`, installs `faster-whisper` 1.2.1 and PyAV 14.2.0
+  (PyAV 19 is not compatible with faster-whisper 1.2.1), and downloads the model. No sudo.
+- The worker is `src/voice/whisper_worker.py`. It starts on the first note and is kept running.
+  It is restarted after a timeout or a crash.
+- Int8 on CPU. Language is auto-detected unless `WHISPER_LANGUAGE` is set.
+
+**Failures**
+
+Every failure gets a short reply and injects nothing: the backend is not set up, the download
+fails, the service or model fails, the transcript is empty, or the note takes longer than
+120 s. The reply gives the reason, and it never contains a key or a token.
+
+**Changing it:** the backend is read at start. Restart the relay after editing `relay.env`.
+
 ## Reply command
 
 Firstmate calls this to answer where a Telegram message came from:
@@ -166,7 +226,8 @@ cd /home/ubuntu/repos/firstmate/projects/telegram-relay && ~/.bun/bin/bun test
 
 The tests use fakes for Telegram, the primary session and the inbox. They cover the
 allowlist, message splitting, waiting for terminal input, the session-down fallback, voice
-handling, `/status`, reply targeting, token redaction, and attachments (photo, document,
+handling (every backend is replaced by a fake, and a real local worker and HTTP server are used
+for the backend tests in `test/voice.test.ts`), `/status`, reply targeting, token redaction, and attachments (photo, document,
 video, audio and album handling; name sanitising and path traversal; the 20 MB refusal;
 a non-allowlisted sender's file never downloaded; clean-up age). They talk to nothing real.
 
@@ -179,7 +240,12 @@ a non-allowlisted sender's file never downloaded; clean-up age). They talk to no
 | `src/reply.ts` | `tg-reply` logic and CLI |
 | `src/session.ts`, `bin/tg-session.sh` | primary-session contact, via firstmate's backend library |
 | `src/inbox.ts` | fallback and `/status`, via `fm-inbox.sh` |
-| `src/transcribe.ts` | voice transcription, mirroring `fm-inbox.sh say` |
+| `src/voice/types.ts` | the one interface every voice backend implements |
+| `src/voice/select.ts` | chooses the backend from `VOICE_BACKEND` and its settings |
+| `src/voice/whisper-local.ts`, `src/voice/whisper_worker.py` | local Whisper: the backend and its long-lived helper |
+| `src/voice/openai-compatible.ts` | cloud Whisper over the OpenAI transcription API |
+| `src/voice/bedrock.ts` | the Bedrock path, mirroring `fm-inbox.sh say` |
+| `scripts/install-voice.sh` | optional voice setup: venv, model, and the `relay.env` lines |
 | `src/telegram.ts` | Bot API client (long polling) |
 | `src/attachments.ts` | file names, saving and clean-up of files sent from Telegram |
 | `src/allowlist.ts`, `src/split.ts`, `src/state.ts`, `src/config.ts` | allowlist, splitting, durable state, config |

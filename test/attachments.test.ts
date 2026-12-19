@@ -49,6 +49,7 @@ function deps(over: Partial<RelayDeps> & { session?: FakeSession; api?: FakeApi;
     allowlist: () => new Set([String(OWNER)]),
     voiceUnavailable: () => "no speech-to-text model is configured",
     transcribe: async () => "spoken words",
+    voiceTimeoutMs: 120_000,
     log: (l) => logs.push(l),
     now: () => clock,
     sleep: async (ms) => {
@@ -260,6 +261,7 @@ describe("attachments in handleUpdate", () => {
 
   test("download failure: sender told, nothing injected", async () => {
     const { d, api, session } = deps();
+    (api as FakeApi).failIds.add("missing");
     await handleUpdate(fileUpdate(32, OWNER, { document: { file_id: "missing", file_name: "a.txt" } }), d);
     expect(session.injected).toEqual([]);
     expect(api.sent.map((s) => s.text)).toEqual([

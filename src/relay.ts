@@ -8,8 +8,12 @@ import type { PrimarySession } from "./session.ts";
 import { splitMessage } from "./split.ts";
 import type { StateStore } from "./state.ts";
 import type { TelegramApi, TgMessage, TgUpdate } from "./telegram.ts";
+import { VoiceError } from "./voice/types.ts";
 
 export const MARK = "[telegram] ";
+
+/** Longest a voice note may take to transcribe before the sender is told and nothing is injected. */
+export const VOICE_TIMEOUT_MS = 120_000;
 
 export interface RelayDeps {
   api: TelegramApi;
@@ -22,8 +26,10 @@ export interface RelayDeps {
   allowlist: () => Set<string>;
   /** Null when voice notes can be transcribed, otherwise the reason they cannot. */
   voiceUnavailable: () => string | null;
-  /** Download and transcribe a voice note. Throws when it cannot. */
-  transcribe: (fileId: string) => Promise<string>;
+  /** Transcribe downloaded OGG/Opus bytes. Honours the signal; throws when it cannot. */
+  transcribe: (audio: Uint8Array, signal: AbortSignal) => Promise<string>;
+  /** How long one voice note may take. */
+  voiceTimeoutMs: number;
   log: (line: string) => void;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
@@ -160,6 +166,60 @@ async function relayAttachments(d: RelayDeps, update: TgUpdate, msg: TgMessage, 
   }
 }
 
+/**
+ * Download, transcribe and relay one voice note. The sender is told the transcript,
+ * so they see what was heard. A failure or timeout is reported and nothing is injected.
+ */
+async function relayVoice(d: RelayDeps, update: TgUpdate, msg: TgMessage): Promise<void> {
+  const chatId = msg.chat.id;
+  const unavailable = d.voiceUnavailable();
+  if (unavailable) {
+    d.log(`update ${update.update_id}: voice note refused, ${unavailable}`);
+    await say(d, chatId, "Voice notes unavailable: nothing was sent to firstmate.");
+    return;
+  }
+
+  let audio: Uint8Array;
+  try {
+    audio = await d.api.downloadFileByFileId(msg.voice!.file_id);
+  } catch (err) {
+    d.log(`update ${update.update_id}: voice download failed: ${(err as Error).message}`);
+    await say(d, chatId, "Voice note could not be downloaded: nothing was sent to firstmate.");
+    return;
+  }
+
+  const ctl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      ctl.abort();
+      reject(new VoiceError(`timed out after ${d.voiceTimeoutMs / 1000} s`));
+    }, d.voiceTimeoutMs);
+  });
+
+  let text: string;
+  try {
+    text = await Promise.race([d.transcribe(audio, ctl.signal), timedOut]);
+  } catch (err) {
+    const reason = err instanceof VoiceError ? err.message : "transcription failed";
+    d.log(`update ${update.update_id}: transcription failed: ${reason}`);
+    await say(d, chatId, `Voice note could not be transcribed (${reason}): nothing was sent to firstmate.`);
+    return;
+  } finally {
+    clearTimeout(timer);
+  }
+
+  text = text.trim();
+  if (!text) {
+    d.log(`update ${update.update_id}: transcription came back empty`);
+    await say(d, chatId, "Voice note could not be transcribed (transcription came back empty): nothing was sent to firstmate.");
+    return;
+  }
+  d.log(`update ${update.update_id}: voice transcribed, ${text.length} characters`);
+  await say(d, chatId, `Heard: ${text}`);
+  await deliver(d, update, chatId, `${MARK}(voice) ${collapseNewlines(text)}`);
+}
+
 /** Handle one Telegram update. Silently drops anything not from the allowlisted private chat. */
 export async function handleUpdate(update: TgUpdate, d: RelayDeps): Promise<void> {
   const msg = update.message;
@@ -176,19 +236,8 @@ export async function handleUpdate(update: TgUpdate, d: RelayDeps): Promise<void
   if (typeof msg.text === "string") {
     text = msg.text;
   } else if (msg.voice) {
-    const unavailable = d.voiceUnavailable();
-    if (unavailable) {
-      d.log(`update ${update.update_id}: voice note refused, ${unavailable}`);
-      await say(d, chatId, "Voice notes unavailable: nothing was sent to firstmate.");
-      return;
-    }
-    try {
-      text = await d.transcribe(msg.voice.file_id);
-    } catch (err) {
-      d.log(`update ${update.update_id}: transcription failed: ${(err as Error).message}`);
-      await say(d, chatId, "Voice note could not be transcribed: nothing was sent to firstmate.");
-      return;
-    }
+    await relayVoice(d, update, msg);
+    return;
   } else {
     const files = attachmentsOf(msg);
     if (files.length > 0) {
