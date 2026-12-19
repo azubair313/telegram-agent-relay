@@ -128,16 +128,9 @@ export function classifyScreen(profile: AgentProfile, screen: string): ScreenSta
   const text = lines.join("\n");
   const busy = profile.busy.test(text);
   const idle = profile.idle.test(text);
-  let pending = false;
-  for (const line of lines) {
-    const m = profile.pending.exec(line);
-    if (!m) continue;
-    const typed = m[1].trim();
-    if (typed === "") continue;
-    if (profile.placeholder && profile.placeholder.test(typed)) continue;
-    pending = true;
-    break;
-  }
+  const live = lines.findLast((line) => profile.idle.test(line) || profile.pending.test(line));
+  const typed = live === undefined ? "" : (profile.pending.exec(live)?.[1] ?? "").trim();
+  const pending = typed !== "" && !(profile.placeholder?.test(typed) ?? false);
   return { busy, idle, pending };
 }
 

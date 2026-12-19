@@ -128,6 +128,13 @@ describe("screen classification", () => {
     expect(st.idle).toBe(false);
   });
 
+  test("a submitted line left in the scrollback is not pending; only the live prompt counts", () => {
+    const after = "> [telegram] hi\nHello! How can I help?\nTokens: 1k\n> ";
+    expect(classifyScreen(PROFILES.aider, after)).toEqual({ busy: false, idle: true, pending: false });
+    expect(classifyScreen(PROFILES.aider, after + "half typed").pending).toBe(true);
+    expect(classifyScreen(PROFILES.codex, "› rerun the tests\n  done\n› Ask Codex to do anything\n").pending).toBe(false);
+  });
+
   test("aider has no busy marker", () => {
     expect(classifyScreen(PROFILES.aider, "Tokens: 1k\n> ").busy).toBe(false);
     expect(classifyScreen(PROFILES.aider, "Tokens: 1k\n> ").idle).toBe(true);

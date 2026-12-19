@@ -108,6 +108,17 @@ describe("tmux session with a profile", () => {
     expect(await session(pane, { profile: "claude-code" }).composer()).toBe("empty");
   });
 
+  test("send: a REPL agent that keeps the submitted line in the scrollback is confirmed and stays usable", async () => {
+    const pane = new FakePane("Tokens: 1k\n> ");
+    pane.onKey = (_k, p) => {
+      p.screen = "Tokens: 1k\n> [telegram] hi\nHello!\n> ";
+    };
+    const s = session(pane, { profile: "aider" });
+    expect(await s.send("[telegram] hi")).toBe(true);
+    expect(pane.keys).toEqual(["Enter"]);
+    expect(await s.composer()).toBe("empty");
+  });
+
   test("send: refuses to type over unsent text", async () => {
     const pane = new FakePane(CLAUDE_TYPED);
     expect(await session(pane, { profile: "claude-code" }).send("[telegram] hi")).toBe(false);

@@ -30,7 +30,9 @@ walk you through the steps. In short:
    agent's tmux pane (find it with `tmux list-panes -a`, e.g. `work:0`).
 4. Run `./install.sh --now`. It needs Bun (`curl -fsSL https://bun.sh/install | bash`).
 5. Turn on Telegram two-step verification, add the reply rule to your agent's `AGENTS.md`
-   (see [`docs/agents-md-snippet.md`](docs/agents-md-snippet.md)), and send a test message.
+   (see [`docs/agents-md-snippet.md`](docs/agents-md-snippet.md); replace `tg-reply` in it with
+   the absolute path of this checkout's `bin/tg-reply`, as it is not on `PATH`), and send a test
+   message.
 
 **Before you start:**
 
@@ -114,6 +116,13 @@ lines to add.
 
 If `VOICE_BACKEND` is not set at all, the relay uses `bedrock` only when the firstmate home already
 has speech-to-text config. Otherwise voice is off.
+
+For `openai-compatible`, keep the key out of `relay.env`. The service does not see variables
+exported in your shell, so put the key in a private drop-in: run `systemctl --user edit
+telegram-relay`, add `[Service]` and `Environment=<NAME>=<the key>` (`<NAME>` is the value of
+`VOICE_API_KEY_ENV`), save, and `chmod 600 ~/.config/systemd/user/telegram-relay.service.d/override.conf`.
+The drop-in survives re-running `install.sh`. On macOS, export the variable in the shell that runs
+the relay.
 
 **Trade-offs**
 

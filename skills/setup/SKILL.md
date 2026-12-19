@@ -104,7 +104,12 @@ Ask the user which option they want. Set `VOICE_BACKEND` in `relay.env` to match
   and better for less common languages). Audio stays on the machine.
 - `openai-compatible`: a cloud service with the user's own key. Set `VOICE_API_BASE`,
   `VOICE_API_MODEL`, and `VOICE_API_KEY_ENV`, which names the environment variable holding the key.
-  Put the key in that variable. Never write the key into `relay.env`.
+  Never write the key into `relay.env`. The service does not see variables exported in the
+  user's shell, so give the key to the service in a private drop-in: run
+  `systemctl --user edit telegram-relay`, add the two lines `[Service]` and
+  `Environment=<NAME>=<the key>` (where `<NAME>` is the value of `VOICE_API_KEY_ENV`), save, then
+  `chmod 600 ~/.config/systemd/user/telegram-relay.service.d/override.conf`. The drop-in survives
+  re-running `install.sh`. On macOS, export the variable in the shell that runs the relay.
 
 Restart the relay after changing voice settings.
 
@@ -118,6 +123,9 @@ the token. Confirm they have done it before continuing.
 
 Add the snippet from `docs/agents-md-snippet.md` to the agent's instructions file: `AGENTS.md`,
 or `CLAUDE.md` for Claude Code. Messages that start with `[telegram]` are answered with `tg-reply`.
+`tg-reply` is not on `PATH`, so in the copy you add, replace each `tg-reply` command with the
+absolute path of `bin/tg-reply` in this checkout, for example
+`/home/me/telegram-agent-relay/bin/tg-reply "the build passed"`.
 
 ## 10. Run a two-way test
 
