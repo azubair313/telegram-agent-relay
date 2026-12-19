@@ -63,6 +63,12 @@ describe("profile detection", () => {
     expect(detectProfile("node", "Claude Code\n│ >  │")?.name).toBe("claude-code");
   });
 
+  test("a shell or an unreadable process name is never matched by screen text", () => {
+    for (const shell of ["bash", "-zsh", "/usr/bin/fish", ""]) {
+      expect(detectProfile(shell, "$ cat README.md\nClaude Code, OpenAI Codex, opencode\n$ ")).toBeNull();
+    }
+  });
+
   test("an unrecognised agent gives null, which means generic", () => {
     expect(detectProfile("vim", "just some text")).toBeNull();
   });
