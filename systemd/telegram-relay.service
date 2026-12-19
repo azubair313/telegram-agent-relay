@@ -1,7 +1,8 @@
 # systemd --user unit for the Telegram relay.
 # Install and enable only after the captain has reviewed the relay. See README.md.
-# Paths assume the repo is at ~/repos/telegram-relay and bun is at ~/.bun/bin/bun.
-# Edit WorkingDirectory if the repo lives elsewhere.
+# Paths assume the project is at /home/ubuntu/repos/firstmate/projects/telegram-relay and bun is
+# at ~/.bun/bin/bun. systemd cannot resolve the script location, so edit WorkingDirectory if the
+# project moves.
 
 [Unit]
 Description=Telegram relay to the firstmate primary session
@@ -9,7 +10,7 @@ After=default.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/repos/telegram-relay
+WorkingDirectory=/home/ubuntu/repos/firstmate/projects/telegram-relay
 # Non-secret settings: FM_HOME, FM_SUPERVISOR_TARGET, FM_SUPERVISOR_BACKEND.
 # The bot token is NOT here; it is read from ~/.claude/channels/telegram/.env.
 EnvironmentFile=%h/.config/telegram-relay/relay.env

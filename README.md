@@ -34,10 +34,17 @@ The bot token is read at runtime from `~/.claude/channels/telegram/.env`
 - For voice notes only: `ffmpeg` and the `aws` CLI, plus `config/inbox-region` and
   `config/inbox-stt-model` in the firstmate home.
 
+## Location
+
+The project lives at `/home/ubuntu/repos/firstmate/projects/telegram-relay`. Commands below use
+that path. `bin/tg-reply` and `src/` find each other from their own location, so the only
+hard-coded path is the systemd unit's `WorkingDirectory`, which systemd cannot resolve from
+the script location. Edit it if the project moves.
+
 ## Install
 
 ```sh
-cd ~/repos/telegram-relay
+cd /home/ubuntu/repos/firstmate/projects/telegram-relay
 mkdir -p ~/.config/telegram-relay
 cp relay.env.example ~/.config/telegram-relay/relay.env
 $EDITOR ~/.config/telegram-relay/relay.env   # set FM_SUPERVISOR_TARGET
@@ -52,7 +59,7 @@ without it, so it cannot type into the wrong pane.
 Foreground, for a first look:
 
 ```sh
-cd ~/repos/telegram-relay
+cd /home/ubuntu/repos/firstmate/projects/telegram-relay
 set -a; . ~/.config/telegram-relay/relay.env; set +a
 ~/.bun/bin/bun run start
 ```
@@ -94,12 +101,20 @@ read when it starts again.
 Firstmate calls this to answer where a Telegram message came from:
 
 ```sh
-~/repos/telegram-relay/bin/tg-reply "the build passed"
-some-command | ~/repos/telegram-relay/bin/tg-reply
+/home/ubuntu/repos/firstmate/projects/telegram-relay/bin/tg-reply "the build passed"
+some-command | /home/ubuntu/repos/firstmate/projects/telegram-relay/bin/tg-reply
 ```
 
 It sends to the chat awaiting an answer, or to the single allowlisted user when nothing is
 pending. It exits 1 on failure, with the error on stderr and no token in it.
+
+## Claude Code Telegram plugin (must be disabled before switch-on)
+
+The Claude Code Telegram plugin is enabled for every Claude session on this machine, and
+each session, including firstmate workers, starts its own `getUpdates` poller. Two pollers
+on one bot token split the updates, so the relay cannot receive reliably while any of them
+runs. Before switching the relay on, disable the plugin in the user settings, then stop any running plugin poller. The relay
+refuses to start while the plugin's pid in `bot.pid` is alive.
 
 ## Poller conflict
 
@@ -116,7 +131,7 @@ Stop or disable the plugin before running the relay. The relay does not stop it 
 ## Tests
 
 ```sh
-cd ~/repos/telegram-relay && ~/.bun/bin/bun test
+cd /home/ubuntu/repos/firstmate/projects/telegram-relay && ~/.bun/bin/bun test
 ```
 
 The tests use fakes for Telegram, the primary session and the inbox. They cover the
