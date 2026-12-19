@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# tg-reply - send firstmate's answer to the allowlisted Telegram chat.
+#   tg-reply "<text>"        or        tg-reply < file
+# Plain text, split at Telegram's 4096-character limit. Exits non-zero on failure.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUN="$(command -v bun || true)"
+[ -n "$BUN" ] || BUN="$HOME/.bun/bin/bun"
+exec "$BUN" run "$HERE/src/reply.ts" -- "$@"

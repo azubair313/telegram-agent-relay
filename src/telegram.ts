@@ -1,0 +1,121 @@
+// Minimal Telegram Bot API client using long polling (getUpdates). No webhook,
+// so nothing needs to be reachable from the internet. Every error message is
+// redacted so the bot token cannot reach a log.
+
+import { redact } from "./config.ts";
+
+export interface TgUser {
+  id: number;
+  is_bot?: boolean;
+  first_name?: string;
+}
+
+export interface TgChat {
+  id: number;
+  type: string;
+}
+
+export interface TgVoice {
+  file_id: string;
+  duration?: number;
+  mime_type?: string;
+}
+
+export interface TgMessage {
+  message_id: number;
+  from?: TgUser;
+  chat: TgChat;
+  date?: number;
+  text?: string;
+  voice?: TgVoice;
+}
+
+export interface TgUpdate {
+  update_id: number;
+  message?: TgMessage;
+}
+
+export class TelegramError extends Error {
+  constructor(message: string, readonly code: number | null) {
+    super(message);
+    this.name = "TelegramError";
+  }
+}
+
+/** The subset of the Bot API the relay uses. Tests supply a fake of this. */
+export interface TelegramApi {
+  getUpdates(offset: number, timeoutSec: number): Promise<TgUpdate[]>;
+  sendMessage(chatId: number | string, text: string): Promise<void>;
+  sendTyping(chatId: number | string): Promise<void>;
+  downloadFileByFileId(fileId: string): Promise<Uint8Array>;
+}
+
+export class BotApi implements TelegramApi {
+  constructor(
+    private readonly token: string,
+    private readonly base: string = "https://api.telegram.org",
+    private readonly fetchFn: typeof fetch = fetch,
+  ) {}
+
+  private scrub(text: string): string {
+    return redact(text, this.token);
+  }
+
+  private async call<T>(method: string, body: Record<string, unknown>, timeoutMs: number): Promise<T> {
+    let res: Response;
+    try {
+      res = await this.fetchFn(`${this.base}/bot${this.token}/${method}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (err) {
+      throw new TelegramError(this.scrub(`${method} request failed: ${(err as Error).message}`), null);
+    }
+    let payload: { ok?: boolean; result?: T; error_code?: number; description?: string };
+    try {
+      payload = (await res.json()) as typeof payload;
+    } catch {
+      throw new TelegramError(`${method} returned a non-JSON response (HTTP ${res.status})`, res.status);
+    }
+    if (!payload.ok) {
+      const desc = this.scrub(payload.description ?? "unknown error");
+      throw new TelegramError(`${method} failed: ${desc}`, payload.error_code ?? res.status);
+    }
+    return payload.result as T;
+  }
+
+  async getUpdates(offset: number, timeoutSec: number): Promise<TgUpdate[]> {
+    return this.call<TgUpdate[]>(
+      "getUpdates",
+      { offset, timeout: timeoutSec, allowed_updates: ["message"] },
+      (timeoutSec + 15) * 1000,
+    );
+  }
+
+  async sendMessage(chatId: number | string, text: string): Promise<void> {
+    // No parse_mode: the text is sent literally, so Markdown characters
+    // from firstmate are shown as written and cannot break the message.
+    await this.call("sendMessage", { chat_id: chatId, text }, 30_000);
+  }
+
+  async sendTyping(chatId: number | string): Promise<void> {
+    await this.call("sendChatAction", { chat_id: chatId, action: "typing" }, 15_000);
+  }
+
+  async downloadFileByFileId(fileId: string): Promise<Uint8Array> {
+    const info = await this.call<{ file_path?: string }>("getFile", { file_id: fileId }, 30_000);
+    if (!info.file_path) throw new TelegramError("getFile returned no file_path", null);
+    let res: Response;
+    try {
+      res = await this.fetchFn(`${this.base}/file/bot${this.token}/${info.file_path}`, {
+        signal: AbortSignal.timeout(60_000),
+      });
+    } catch (err) {
+      throw new TelegramError(this.scrub(`file download failed: ${(err as Error).message}`), null);
+    }
+    if (!res.ok) throw new TelegramError(`file download failed (HTTP ${res.status})`, res.status);
+    return new Uint8Array(await res.arrayBuffer());
+  }
+}
