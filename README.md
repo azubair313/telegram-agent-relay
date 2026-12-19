@@ -85,7 +85,7 @@ also gives the key that submits (`Enter` for all of them).
 
 | Profile | Detected by | Verified |
 | --- | --- | --- |
-| `claude-code` | process `claude`, or "Claude Code" on screen | yes, prompt box and "esc to interrupt" |
+| `claude-code` | process `claude`, or "Claude Code" on screen | yes, bordered `│ > │` box or `❯` prompt, and "esc to interrupt" |
 | `codex` | process `codex`, or "OpenAI Codex" on screen | yes, `›` prompt |
 | `gemini` | process `gemini` | no, best effort |
 | `opencode` | process `opencode` | no, best effort |
@@ -254,6 +254,6 @@ nothing real.
 | `install.sh`, `systemd/telegram-relay.service.in` | user-space install |
 | `scripts/install-voice.sh` | optional voice setup: venv, model, and the `relay.env` lines |
 | `skills/setup/SKILL.md` | setup guide for an agent to follow |
-| `commands/tg-reply.md`, `.claude-plugin/plugin.json` | Claude Code plugin wrapper |
+| `commands/tg-reply.md`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` | Claude Code plugin wrapper |
 | `docs/agents-md-snippet.md` | the reply rule for an agent's `AGENTS.md` |
 | `relay.env.example` | non-secret settings template |
