@@ -1,253 +1,248 @@
 # telegram-relay
 
-A small local relay that lets the captain talk to the firstmate primary session
-on this machine from Telegram. Written in TypeScript for Bun, with no
-dependencies. It polls Telegram (long polling, no webhook), so nothing needs to
-be reachable from the internet.
+Message a terminal AI agent from Telegram, and get its replies back.
 
-Behaviour:
+The relay polls Telegram (long polling, no webhook), so nothing needs to be reachable from the
+internet. It accepts messages from one Telegram user, types them into the agent's tmux pane, and
+the agent answers with `tg-reply`. Written for Bun, with no dependencies.
 
-- **In:** only the one user id in the Telegram channel's `access.json` (`allowFrom`) is
-  accepted. Anyone else is dropped silently. Messages reach the primary session as
-  `[telegram] <text>`, one line each.
-- **Terminal input:** the relay waits while the primary's terminal input holds unsent
-  text, up to `TG_COMPOSER_WAIT_MS` (default 5 min). If it never clears, the message is
-  queued instead.
-- **Session down:** the message goes to the firstmate inbox with `fm-inbox.sh note`, and
-  the sender is told it is queued.
-- **Voice notes:** transcribed by the backend chosen in `relay.env` (`VOICE_BACKEND`: off,
-  local Whisper, a cloud Whisper service, or Bedrock). The sender gets the transcript back
-  as `Heard: …`, and firstmate gets `[telegram] (voice) <text>`. With voice off, the reply is
-  "Voice notes unavailable" and nothing is injected. See [Voice notes](#voice-notes).
-- **Attachments:** photos, documents, video and audio are downloaded, saved and
-  announced to firstmate by path. See [Attachments](#attachments).
-- **`/status`:** answered from `fm-inbox.sh status`. Nothing is injected.
-- **Out:** `tg-reply` sends firstmate's answer. Text is sent plain (no Markdown parsing)
-  and split at Telegram's 4096-character limit.
-- **Typing:** a "typing…" indicator runs while a message awaits an answer, until
-  `tg-reply` sends one, or for `TG_TYPING_MS` (default 10 min).
+## What it supports
 
-The bot token is read at runtime from `~/.claude/channels/telegram/.env`
-(`TELEGRAM_BOT_TOKEN`). It is never logged, printed or written into this repo.
+- **Terminal agents in tmux.** Any agent that runs in a tmux pane can receive messages. Profiles
+  ship for Claude Code, Codex CLI, Gemini CLI, opencode, Aider and Cursor CLI. A generic mode works
+  with any other terminal agent: it types only when the screen has stopped changing.
+- **Not supported:** agents that only run in a desktop or IDE window. The relay types into tmux
+  panes, so an agent that has no pane cannot receive input.
+- **Optional firstmate extra.** With `TG_FIRSTMATE=on`, the relay uses firstmate's inbox fallback,
+  its `/status` command, and its pane helpers (including herdr). Without it, the relay uses only
+  tmux and no firstmate code.
 
-## Requirements
+## Quick start
 
-- Bun (`~/.bun/bin/bun`, version 1.4 or later).
-- tmux. The primary firstmate session runs in a tmux pane.
-- For voice notes only, one of: local Whisper needs a user-space venv (`scripts/install-voice.sh`,
-  no sudo, no ffmpeg); a cloud service needs an API key in the environment; Bedrock needs `ffmpeg`,
-  the `aws` CLI, and `config/inbox-region` and `config/inbox-stt-model` in the firstmate home.
+The setup guide is in [`skills/setup/SKILL.md`](skills/setup/SKILL.md). An agent can follow it to
+walk you through the steps. In short:
 
-## Location
+1. Create a bot with BotFather and keep its token in `~/.claude/channels/telegram/.env`
+   (`TELEGRAM_BOT_TOKEN=...`).
+2. Find your Telegram id (for example with `@userinfobot`) and put it in
+   `~/.claude/channels/telegram/access.json` as `{"allowFrom": ["<id>"]}`.
+3. Copy `relay.env.example` to `~/.config/telegram-relay/relay.env` and set `TG_TARGET` to your
+   agent's tmux pane (find it with `tmux list-panes -a`, e.g. `work:0`).
+4. Run `./install.sh --now`. It needs Bun (`curl -fsSL https://bun.sh/install | bash`).
+5. Turn on Telegram two-step verification, add the reply rule to your agent's `AGENTS.md`
+   (see [`docs/agents-md-snippet.md`](docs/agents-md-snippet.md)), and send a test message.
 
-The project lives at `/home/ubuntu/repos/firstmate/projects/telegram-relay`. Commands below use
-that path. `bin/tg-reply` and `src/` find each other from their own location, so the only
-hard-coded path is the systemd unit's `WorkingDirectory`, which systemd cannot resolve from
-the script location. Edit it if the project moves.
+**Before you start:**
 
-## Install
+- A Telegram message carries the same weight as the keyboard. Anyone who can message the bot can
+  make the agent act on your machine. Keep the allowlist to your own id.
+- The relay works without the Claude org Channels feature. If your organisation turned Channels off
+  on purpose, check with your admin first.
+- Disable the Claude Code Telegram plugin, or stop its poller. Telegram allows one poller per token.
+  The relay refuses to start while that plugin's poller runs.
 
-```sh
-cd /home/ubuntu/repos/firstmate/projects/telegram-relay
-mkdir -p ~/.config/telegram-relay
-cp relay.env.example ~/.config/telegram-relay/relay.env
-$EDITOR ~/.config/telegram-relay/relay.env   # set FM_SUPERVISOR_TARGET
-tmux list-panes -a                            # find the primary session's pane
-```
+## Configuration
 
-Put the target in `FM_SUPERVISOR_TARGET`, e.g. `firstmate:0`. The relay refuses to start
-without it, so it cannot type into the wrong pane.
+Settings live in `~/.config/telegram-relay/relay.env` (non-secret) and in the environment. The bot
+token is never in this repo or in that file. Restart the relay after any change.
 
-Voice notes are optional. Set them up with the script, which prints the `relay.env` lines to add:
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `TG_TARGET` | none (required) | Agent pane, e.g. `work:0`. The relay refuses to start without it. |
+| `TG_BACKEND` | `tmux` | `tmux`. `herdr` (and other firstmate backends) need `TG_FIRSTMATE=on`. |
+| `TG_PROFILE` | `auto` | `auto`, a profile name (see below), or `generic`. |
+| `TG_SCREEN_STABLE_MS` | `1500` | Generic profile: how long the screen must stay unchanged. |
+| `TG_FIRSTMATE` | `off` | `on` turns on the firstmate extra. It needs `FM_HOME`. |
+| `FM_HOME` | `~/repos/firstmate` | Firstmate home. Used only when `TG_FIRSTMATE=on`. |
+| `VOICE_BACKEND` | `none` | Voice notes: `none`, `whisper-local`, `openai-compatible`, `bedrock`. See Voice notes. |
+| `TG_COMPOSER_WAIT_MS` | `300000` | How long to wait for the agent to be idle and the prompt to clear. |
+| `TG_TYPING_MS` | `600000` | How long the typing indicator runs after a message is sent. |
+| `TG_STATE_DIR` | `~/.local/state/telegram-relay` | Offset, pid and attachment files. |
+| `TG_ENV_FILE` | `~/.claude/channels/telegram/.env` | Where `TELEGRAM_BOT_TOKEN` is read. |
+| `TG_ACCESS_FILE` | `~/.claude/channels/telegram/access.json` | Allowlist (`allowFrom`), read on every message. |
 
-```sh
-scripts/install-voice.sh                                  # asks: off, local Whisper, or cloud
-scripts/install-voice.sh --backend whisper-local --model small
-```
+### Renamed keys (migration)
 
-See [Voice notes](#voice-notes) for the choices and their trade-offs.
+Earlier versions used firstmate-specific keys. They still work, so an existing `relay.env` keeps
+running unchanged. To move to the new names:
 
-## Start
+| Old key | New key | Notes |
+| --- | --- | --- |
+| `FM_SUPERVISOR_TARGET` | `TG_TARGET` | Old key is read when `TG_TARGET` is unset. |
+| `FM_SUPERVISOR_BACKEND` | `TG_BACKEND` | Old key is read when `TG_BACKEND` is unset. |
+| (none) | `TG_FIRSTMATE=on` | New. Without it, a set `FM_SUPERVISOR_TARGET` still turns the firstmate extra on, for compatibility. Set it explicitly. |
+| (none) | `TG_PROFILE`, `TG_SCREEN_STABLE_MS` | New. Defaults keep the old behaviour. |
 
-Foreground, for a first look:
+`FM_HOME` keeps its name and meaning, but is used only when `TG_FIRSTMATE=on`.
 
-```sh
-cd /home/ubuntu/repos/firstmate/projects/telegram-relay
-set -a; . ~/.config/telegram-relay/relay.env; set +a
-~/.bun/bin/bun run start
-```
+## Agent profiles
 
-As a service (only after review):
+A profile says how one agent shows that it is busy, that its prompt is empty, and that the prompt
+holds unsent text. The relay types only when the agent is idle and the prompt is empty. The profile
+also gives the key that submits (`Enter` for all of them).
 
-```sh
-mkdir -p ~/.config/systemd/user
-cp systemd/telegram-relay.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now telegram-relay.service
-journalctl --user -u telegram-relay -f
-```
+| Profile | Detected by | Verified |
+| --- | --- | --- |
+| `claude-code` | process `claude`, or "Claude Code" on screen | yes, prompt box and "esc to interrupt" |
+| `codex` | process `codex`, or "OpenAI Codex" on screen | yes, `›` prompt |
+| `gemini` | process `gemini` | no, best effort |
+| `opencode` | process `opencode` | no, best effort |
+| `aider` | process `aider` | no, best effort (Aider has no busy marker) |
+| `cursor` | process `cursor-agent` | no, best effort |
+| `generic` | none | the screen must stay unchanged for `TG_SCREEN_STABLE_MS` |
 
-The unit restarts itself on failure. Check it with `systemctl --user status telegram-relay`.
-
-## Stop
-
-```sh
-systemctl --user stop telegram-relay.service      # service
-# or, in the foreground: Ctrl-C
-```
-
-## Switch it off
-
-```sh
-systemctl --user disable --now telegram-relay.service
-rm -f ~/.config/systemd/user/telegram-relay.service
-systemctl --user daemon-reload
-rm -rf ~/.local/state/telegram-relay              # offset and pid records; optional
-```
-
-Switching off removes nothing from Telegram, and the Claude Code Telegram plugin is not
-touched. Messages sent while the relay is off wait at Telegram (for up to about 24 hours) and are
-read when it starts again.
-
-## Attachments
-
-A photo, document, video or audio file sent to the bot is downloaded and saved, and
-firstmate gets one line per file with the saved path:
-
-```
-[telegram] attachment: /home/ubuntu/.local/state/telegram-relay/files/2026-12-19/42-Report_Q1.pdf (application/pdf, 183204 bytes) caption: see attached
-```
-
-- **Where:** `<TG_STATE_DIR>/files/YYYY-MM-DD/` (default `~/.local/state/telegram-relay/files/`),
-  one folder per UTC day. The folder is mode 0700 and each file 0600.
-- **Names:** `<message id>-<sanitised name>`. The sender's name keeps only its last path
-  component, loses leading dots and dashes, has other unsafe characters replaced by `_`, and
-  is capped at 100 characters with its extension kept. Photos are named `photo.jpg`. A file is
-  never written outside its day folder, and an existing file is never overwritten.
-- **Albums:** Telegram sends each album item as its own message, so each file gets its own line.
-- **Limit:** Telegram's 20 MB bot download limit (20 MiB here). A larger file, or one whose
-  download fails, is not saved or injected. The sender gets a short reply saying why.
-- **Access:** only the allowlisted user's files are downloaded. Any other sender's file is
-  dropped before any download.
-- **Delivery:** the line follows the same rules as text: the composer wait, and the firstmate
-  inbox when the session is down. The file is saved before the line is queued.
-- **Clean-up:** on start and once a day, saved files older than 7 days (by modification
-  time) are deleted, and day folders left empty are removed. Nothing outside `files/` is touched.
-- **Not read by the relay:** the relay never opens a file. Firstmate reads the file at the path.
-- **Secrets:** the bot token and the Telegram file URL (which contains the token) never appear
-  in a log, a line, or a saved path.
+With `auto`, the relay detects the profile at start: first from the pane's process name, then from
+the screen. If nothing matches, it uses `generic`. Set the profile explicitly if detection is wrong.
+A screen with a live clock or spinner may never look stable, so the generic mode may queue or refuse
+messages. Use a profile in that case.
 
 ## Voice notes
 
-A voice note sent to the bot is transcribed, the transcript is sent back to the sender
-(`Heard: …`), and firstmate gets one line: `[telegram] (voice) <text>`. Only the allowlisted
-user's voice notes are downloaded. A note that cannot be transcribed is reported and nothing
-is injected.
+A voice note sent to the bot is transcribed, the sender gets the transcript back as `Heard: …`,
+and the agent gets one line: `[telegram] (voice) <text>`. Only the allowlisted user's voice notes
+are downloaded. A note that cannot be transcribed is reported, and nothing is typed.
 
-The backend is a setting, not code. Choose it in `relay.env`, then restart the relay:
+Set `VOICE_BACKEND` in `relay.env`, then restart the relay. `scripts/install-voice.sh` prints the
+lines to add.
 
 | `VOICE_BACKEND` | What it does | Settings |
 | --- | --- | --- |
 | `none` | Voice off. The reply is "Voice notes unavailable". **The default for new installs.** | none |
 | `whisper-local` | faster-whisper on this machine, CPU, int8. The model loads once in a helper process. | `WHISPER_MODEL` (`small` default, or `medium`); `WHISPER_LANGUAGE` (unset or `auto` detects it) |
 | `openai-compatible` | A cloud service with the OpenAI transcription API, e.g. Groq or OpenAI. | `VOICE_API_BASE`, `VOICE_API_MODEL`, `VOICE_API_KEY_ENV` (the **name** of the variable that holds the key) |
-| `bedrock` | The same AWS path as `bin/fm-inbox.sh say`. | the `config/inbox-*` files of the firstmate home; needs `ffmpeg` and `aws` |
+| `bedrock` | The AWS path that firstmate's `bin/fm-inbox.sh say` uses. Needs the firstmate extra. | the `config/inbox-*` files of the firstmate home; needs `ffmpeg` and `aws` |
 
-If `VOICE_BACKEND` is not set at all, the relay uses `bedrock` when the firstmate home already
-has speech-to-text config, as it did before this setting existed. Otherwise voice is off.
+If `VOICE_BACKEND` is not set at all, the relay uses `bedrock` only when the firstmate home already
+has speech-to-text config. Otherwise voice is off.
 
 **Trade-offs**
 
-- **Speed.** Measured: `whisper-local` with `small` took about 5 s for an 11 s note on 6 CPU
-  cores (about 5 s for later notes), and about 8 s for the first note after a start, which loads
-  the model. `medium` is slower; it was not measured here. A cloud service needs no local CPU.
-- **Accuracy for non-English.** `small` is the fast choice and is tested on English. `medium` is
-  the choice for Bangla and Urdu, at the cost of speed. Accuracy for those languages was not
-  measured here.
-- **Privacy.** `whisper-local` keeps the audio on this server. `openai-compatible` and the cloud
+- **Speed.** Measured: `whisper-local` with `small` took about 5 s for an 11 s note on 6 CPU cores
+  (about 5 s for later notes), and about 8 s for the first note after a start, which loads the model.
+  `medium` is slower; it was not measured here. A cloud service needs no local CPU.
+- **Accuracy for non-English.** `small` is the fast choice and is tested on English. `medium` is the
+  choice for less common languages, at the cost of speed. Accuracy for those was not measured here.
+- **Privacy.** `whisper-local` keeps the audio on this machine. `openai-compatible` and the cloud
   service send each note to that provider. `bedrock` sends it to AWS.
-- **Cost.** Local Whisper and the venv cost nothing to run. The cloud services and Bedrock bill per
-  minute of audio, on your own account.
+- **Cost.** Local Whisper costs nothing to run. The cloud services and Bedrock bill per minute of
+  audio, on your own account.
 
 **Local Whisper, in detail**
 
-- `scripts/install-voice.sh --backend whisper-local --model small|medium` creates the venv at
+- `scripts/install-voice.sh --backend whisper-local --model small|medium` creates a venv at
   `~/.local/share/telegram-relay/whisper-venv`, installs `faster-whisper` 1.2.1 and PyAV 14.2.0
   (PyAV 19 is not compatible with faster-whisper 1.2.1), and downloads the model. No sudo.
 - The worker is `src/voice/whisper_worker.py`. It starts on the first note and is kept running.
   It is restarted after a timeout or a crash.
-- Int8 on CPU. Language is auto-detected unless `WHISPER_LANGUAGE` is set.
 
-**Failures**
-
-Every failure gets a short reply and injects nothing: the backend is not set up, the download
-fails, the service or model fails, the transcript is empty, or the note takes longer than
+**Failures:** every failure gets a short reply and injects nothing: the backend is not set up, the
+download fails, the service or model fails, the transcript is empty, or the note takes longer than
 120 s. The reply gives the reason, and it never contains a key or a token.
 
-**Changing it:** the backend is read at start. Restart the relay after editing `relay.env`.
+## Attachments
+
+A photo, document, video or audio file sent to the bot is downloaded and saved, and the agent gets
+one line per file with the saved path:
+
+```
+[telegram] attachment: ~/.local/state/telegram-relay/files/2026-12-19/42-Report_Q1.pdf (application/pdf, 183204 bytes) caption: see attached
+```
+
+- **Where:** `<TG_STATE_DIR>/files/YYYY-MM-DD/` (default `~/.local/state/telegram-relay/files/`), one
+  folder per UTC day. The folder is mode 0700 and each file 0600.
+- **Names:** `<message id>-<sanitised name>`. The sender's name keeps only its last path component,
+  loses leading dots and dashes, has other unsafe characters replaced by `_`, and is capped at 100
+  characters with its extension kept. Photos are named `photo.jpg`. A file is never written outside
+  its day folder, and an existing file is never overwritten.
+- **Limit:** Telegram's 20 MB bot download limit. A larger file, or one whose download fails, is not
+  saved or announced. The sender gets a short reply saying why.
+- **Access:** only the allowlisted user's files are downloaded.
+- **Clean-up:** on start and once a day, saved files older than 7 days (by modification time) are
+  deleted, and empty day folders are removed. Nothing outside `files/` is touched.
+- **Secrets:** the bot token and the Telegram file URL (which contains the token) never appear in a
+  log, a line, or a saved path.
 
 ## Reply command
 
-Firstmate calls this to answer where a Telegram message came from:
+The agent answers with `tg-reply`:
 
 ```sh
-/home/ubuntu/repos/firstmate/projects/telegram-relay/bin/tg-reply "the build passed"
-some-command | /home/ubuntu/repos/firstmate/projects/telegram-relay/bin/tg-reply
+/path/to/telegram-relay/bin/tg-reply "the build passed"
+some-command | /path/to/telegram-relay/bin/tg-reply
 ```
 
-It sends to the chat awaiting an answer, or to the single allowlisted user when nothing is
-pending. It exits 1 on failure, with the error on stderr and no token in it.
+It sends to the chat awaiting an answer, or to the single allowlisted user when nothing is pending.
+Text is sent plain (no Markdown parsing) and split at Telegram's 4096-character limit. It exits 1 on
+failure, with the error on stderr and no token in it.
 
-## Claude Code Telegram plugin (must be disabled before switch-on)
+## Claude Code plugin
 
-The Claude Code Telegram plugin is enabled for every Claude session on this machine, and
-each session, including firstmate workers, starts its own `getUpdates` poller. Two pollers
-on one bot token split the updates, so the relay cannot receive reliably while any of them
-runs. Before switching the relay on, disable the plugin in the user settings, then stop any running plugin poller. The relay
-refuses to start while the plugin's pid in `bot.pid` is alive.
+This repo is also a Claude Code plugin (`.claude-plugin/plugin.json`). It adds the setup skill and
+the `/tg-reply` command. It does not register an MCP server or a channel, and it does not run the
+relay: the relay still runs as a user service from `install.sh`.
+
+```
+/plugin install telegram-relay
+```
+
+Install it from a checkout of this repo, or from the marketplace once it is listed. The plugin's
+`bin/tg-reply` is run by path, so it does not need the service to be running.
+
+## Running it
+
+- **Linux with systemd --user:** `./install.sh --now`. The unit is written to
+  `~/.config/systemd/user/telegram-relay.service`, with this checkout's path and your `bun`.
+  Logs: `journalctl --user -u telegram-relay -f`. Stop: `systemctl --user stop telegram-relay`.
+- **macOS:** `install.sh` writes the config but does not install a service. Run the relay in a
+  terminal or tmux window with `set -a; . ~/.config/telegram-relay/relay.env; set +a` and
+  `bun run src/main.ts`, or write a launchd agent yourself. This was not tested on macOS.
+- **Foreground, for a first look:** the same command as above, from the checkout.
+
+Switch it off with `systemctl --user disable --now telegram-relay`. Nothing is removed from Telegram.
+Messages sent while the relay is off wait at Telegram (for up to about 24 hours) and are read when it
+starts again.
 
 ## Poller conflict
 
 Telegram allows one `getUpdates` poller per bot token. The Claude Code Telegram plugin
-(`~/.claude/channels/telegram/`, pid in `bot.pid`) is another poller. While it runs, the two
-take updates from each other.
+(`~/.claude/channels/telegram/`, pid in `bot.pid`) is another poller. While it runs, the two take
+updates from each other.
 
 - The relay refuses to start while the plugin's pid in `bot.pid` is alive, and says so.
-- If a poller starts while the relay runs, Telegram answers 409 Conflict. The relay logs it
-  and retries every 30 s.
-
-Stop or disable the plugin before running the relay. The relay does not stop it for you.
+- If a poller starts while the relay runs, Telegram answers 409 Conflict. The relay logs it and
+  retries every 30 s.
 
 ## Tests
 
 ```sh
-cd /home/ubuntu/repos/firstmate/projects/telegram-relay && ~/.bun/bin/bun test
+bun test
 ```
 
-The tests use fakes for Telegram, the primary session and the inbox. They cover the
-allowlist, message splitting, waiting for terminal input, the session-down fallback, voice
-handling (every backend is replaced by a fake, and a real local worker and HTTP server are used
-for the backend tests in `test/voice.test.ts`), `/status`, reply targeting, token redaction, and attachments (photo, document,
-video, audio and album handling; name sanitising and path traversal; the 20 MB refusal;
-a non-allowlisted sender's file never downloaded; clean-up age). They talk to nothing real.
+The tests use fakes for Telegram, the agent pane (a fake tmux), the session and the inbox. They
+cover the allowlist, message splitting, profile detection and screen classification, the tmux
+session (typing, submitting, the generic idle-wait), waiting for terminal input, the session-down
+fallback, voice handling, `/status`, reply targeting, token redaction, and attachments. They talk to
+nothing real.
 
 ## Files
 
 | Path | Purpose |
 | --- | --- |
-| `src/main.ts` | service: poll loop, typing indicator, startup checks |
+| `src/main.ts` | service: poll loop, typing indicator, startup checks, session choice |
 | `src/relay.ts` | the rules for one update (allowlist, mark, wait, fallback) |
-| `src/reply.ts` | `tg-reply` logic and CLI |
-| `src/session.ts`, `bin/tg-session.sh` | primary-session contact, via firstmate's backend library |
-| `src/inbox.ts` | fallback and `/status`, via `fm-inbox.sh` |
-| `src/voice/types.ts` | the one interface every voice backend implements |
-| `src/voice/select.ts` | chooses the backend from `VOICE_BACKEND` and its settings |
-| `src/voice/whisper-local.ts`, `src/voice/whisper_worker.py` | local Whisper: the backend and its long-lived helper |
-| `src/voice/openai-compatible.ts` | cloud Whisper over the OpenAI transcription API |
-| `src/voice/bedrock.ts` | the Bedrock path, mirroring `fm-inbox.sh say` |
-| `scripts/install-voice.sh` | optional voice setup: venv, model, and the `relay.env` lines |
+| `src/tmux.ts` | default session: reads and types into a tmux pane, generic idle-wait |
+| `src/profiles.ts` | agent profiles: busy, idle, pending input, submit key, detection |
+| `src/session.ts` | the session interface, and the firstmate-extra session |
+| `src/inbox.ts` | firstmate inbox fallback and `/status` (firstmate extra only) |
+| `src/reply.ts`, `bin/tg-reply` | `tg-reply` |
+| `src/voice/*` | voice backends and their choice from `VOICE_BACKEND` |
 | `src/telegram.ts` | Bot API client (long polling) |
 | `src/attachments.ts` | file names, saving and clean-up of files sent from Telegram |
 | `src/allowlist.ts`, `src/split.ts`, `src/state.ts`, `src/config.ts` | allowlist, splitting, durable state, config |
-| `systemd/telegram-relay.service` | `--user` unit (not installed) |
+| `bin/tg-session.sh` | firstmate extra only: reaches firstmate's backend library |
+| `install.sh`, `systemd/telegram-relay.service.in` | user-space install |
+| `scripts/install-voice.sh` | optional voice setup: venv, model, and the `relay.env` lines |
+| `skills/setup/SKILL.md` | setup guide for an agent to follow |
+| `commands/tg-reply.md`, `.claude-plugin/plugin.json` | Claude Code plugin wrapper |
+| `docs/agents-md-snippet.md` | the reply rule for an agent's `AGENTS.md` |
 | `relay.env.example` | non-secret settings template |

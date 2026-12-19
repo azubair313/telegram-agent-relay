@@ -1,4 +1,4 @@
-// `tg-reply` - send firstmate's answer to the allowlisted Telegram chat.
+// `tg-reply` - send the agent's answer to the allowlisted Telegram chat.
 //
 //   bun run src/reply.ts -- <text...>     text from the arguments
 //   bun run src/reply.ts -- < file        text from stdin when no arguments

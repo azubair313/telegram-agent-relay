@@ -1,16 +1,21 @@
 // The relay service: long-polls Telegram, hands allowlisted messages to the
-// primary firstmate session, and keeps the typing indicator up while firstmate
-// works. Run with `bun run start`, or as the systemd --user unit in systemd/.
+// agent session in a tmux pane, and keeps the typing indicator up while the
+// agent works. With the firstmate extra on (TG_FIRSTMATE=on), it also uses
+// firstmate's inbox fallback, /status and pane helpers. Run with `bun run start`,
+// or as the systemd --user unit that install.sh writes.
 
 import { readAllowlist } from "./allowlist.ts";
 import { cleanupOldFiles } from "./attachments.ts";
 import { readFileSync } from "node:fs";
-import { loadConfig, redact, requireSessionTarget, type Config } from "./config.ts";
-import { FirstmateInbox } from "./inbox.ts";
+import { loadConfig, redact, type Config } from "./config.ts";
+import { FirstmateInbox, NoInbox, type Inbox } from "./inbox.ts";
+import { configProblem, requireSessionTarget } from "./config.ts";
 import { handleUpdate, VOICE_TIMEOUT_MS, type RelayDeps } from "./relay.ts";
-import { FirstmateSession } from "./session.ts";
+import { profileByName, detectProfile, type AgentProfile } from "./profiles.ts";
+import { FirstmateSession, type PrimarySession } from "./session.ts";
 import { StateStore, processAlive } from "./state.ts";
 import { BotApi, TelegramError } from "./telegram.ts";
+import { runTmux, TmuxSession } from "./tmux.ts";
 import { selectVoice } from "./voice/select.ts";
 
 const TYPING_TICK_MS = 4_000;
@@ -36,11 +41,37 @@ function pluginPollerAlive(pidFile: string): number | null {
   return Number.isSafeInteger(pid) && pid > 0 && processAlive(pid) ? pid : null;
 }
 
+/**
+ * The tmux session for the agent. TG_PROFILE auto detects the agent from the pane's
+ * process name, then from the screen; when nothing matches the generic mode is used.
+ */
+async function tmuxSession(cfg: Config, log: (line: string) => void): Promise<PrimarySession> {
+  const choice = profileByName(cfg.profile);
+  let profile: AgentProfile | null = null;
+  if (choice === "auto") {
+    const cmd = await runTmux(["display-message", "-p", "-t", cfg.target, "#{pane_current_command}"]);
+    const screen = await runTmux(["capture-pane", "-p", "-J", "-t", cfg.target, "-S", "-60"]);
+    profile = detectProfile(cmd.stdout, screen.stdout);
+    log(`profile: ${profile ? profile.name : "generic (agent not recognised)"}`);
+  } else {
+    profile = choice;
+    log(`profile: ${profile ? profile.name : "generic"}`);
+  }
+  return new TmuxSession(cfg.target, {
+    profile,
+    stableMs: cfg.stableMs,
+    tmux: runTmux,
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  });
+}
+
 async function main(): Promise<number> {
   let cfg: Config;
   try {
     cfg = loadConfig();
     requireSessionTarget(cfg);
+    const problem = configProblem(cfg);
+    if (problem) throw new Error(problem);
   } catch (err) {
     console.error(`telegram-relay: ${(err as Error).message}`);
     return 1;
@@ -66,16 +97,18 @@ async function main(): Promise<number> {
   }
 
   const api = new BotApi(cfg.token);
-  const session = new FirstmateSession({
-    helper: cfg.sessionHelper,
-    backend: cfg.sessionBackend,
-    target: cfg.sessionTarget,
-    fmHome: cfg.fmHome,
-  });
-  const inbox = new FirstmateInbox(cfg.fmHome);
+  const session = cfg.firstmate
+    ? new FirstmateSession({
+        helper: cfg.sessionHelper,
+        backend: cfg.backend,
+        target: cfg.target,
+        fmHome: cfg.fmHome,
+      })
+    : await tmuxSession(cfg, log);
+  const inbox: Inbox = cfg.firstmate ? new FirstmateInbox(cfg.fmHome) : new NoInbox();
 
   // Voice is chosen once at start from relay.env (VOICE_BACKEND). Restart after changing it.
-  const voice = selectVoice(cfg.fmHome);
+  const voice = selectVoice(cfg.firstmate ? cfg.fmHome : "");
   log(`voice: ${voice.label}${voice.ok ? "" : ` (unavailable: ${voice.reason})`}`);
 
   const deps: RelayDeps = {
@@ -84,6 +117,8 @@ async function main(): Promise<number> {
     inbox,
     state,
     filesDir: cfg.filesDir,
+    agentName: cfg.firstmate ? "firstmate" : "the agent",
+    agentSession: cfg.firstmate ? "firstmate session" : "agent session",
     allowlist: () => readAllowlist(cfg.accessFile),
     voiceUnavailable: () => (voice.ok ? (voice.backend ? null : "voice notes are off") : voice.reason),
     transcribe: (audio, signal) => {

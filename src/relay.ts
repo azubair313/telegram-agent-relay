@@ -12,6 +12,9 @@ import { VoiceError } from "./voice/types.ts";
 
 export const MARK = "[telegram] ";
 
+/** Name of the agent session in replies, when the config does not set one. */
+export const DEFAULT_AGENT_NAME = "firstmate";
+
 /** Longest a voice note may take to transcribe before the sender is told and nothing is injected. */
 export const VOICE_TIMEOUT_MS = 120_000;
 
@@ -22,6 +25,10 @@ export interface RelayDeps {
   state: StateStore;
   /** Private folder where files sent from Telegram are saved. */
   filesDir: string;
+  /** How replies name the agent: "firstmate", or "the agent" without the firstmate extra. */
+  agentName?: string;
+  /** The agent session as a noun phrase: "firstmate session", or "agent session". */
+  agentSession?: string;
   /** Re-read on every update, so the allowlist can change without a restart. */
   allowlist: () => Set<string>;
   /** Null when voice notes can be transcribed, otherwise the reason they cannot. */
@@ -58,7 +65,7 @@ export async function waitForEmptyComposer(
   for (;;) {
     if ((await session.composer()) === "empty") return "empty";
     if (!announced) {
-      d.log("waiting: unsent text in the terminal input");
+      d.log("waiting: agent busy or unsent text in the terminal input");
       announced = true;
     }
     if (d.now() - start >= d.composerWaitMs) return "timeout";
@@ -76,20 +83,35 @@ async function say(d: RelayDeps, chatId: number, text: string): Promise<void> {
   }
 }
 
-/** Queue into the firstmate inbox and tell the sender what happened. */
+/** Queue into the firstmate inbox when the extra is on, and tell the sender what happened. */
 async function queueInstead(d: RelayDeps, update: TgUpdate, chatId: number, body: string, why: string): Promise<void> {
+  const session = d.agentSession ?? `${DEFAULT_AGENT_NAME} session`;
+  const name = agentName(d);
+  if (!d.inbox.available) {
+    d.log(`update ${update.update_id}: ${why}; not queued (no inbox)`);
+    await say(d, chatId, `The ${session} is not reachable (${why}). Send it again.`);
+    return;
+  }
   const ok = await d.inbox.note(body, `tg-${update.update_id}`);
   d.log(`update ${update.update_id}: ${why}; ${ok ? "queued in firstmate inbox" : "queueing FAILED"}`);
   await say(
     d,
     chatId,
     ok
-      ? `The firstmate session is not reachable (${why}). Your message is queued and firstmate will answer when it is back.`
-      : `The firstmate session is not reachable (${why}) and the message could not be queued. Send it again.`,
+      ? `The ${session} is not reachable (${why}). Your message is queued and ${name} will answer when it is back.`
+      : `The ${session} is not reachable (${why}) and the message could not be queued. Send it again.`,
   );
 }
 
+function agentName(d: RelayDeps): string {
+  return d.agentName ?? DEFAULT_AGENT_NAME;
+}
+
 async function sendStatus(d: RelayDeps, chatId: number): Promise<void> {
+  if (!d.inbox.available) {
+    await say(d, chatId, "Status needs the firstmate extra (TG_FIRSTMATE=on).");
+    return;
+  }
   try {
     const out = (await d.inbox.status()).trimEnd();
     await say(d, chatId, out || "(no status output)");
@@ -99,7 +121,7 @@ async function sendStatus(d: RelayDeps, chatId: number): Promise<void> {
   }
 }
 
-/** Inject one line into the firstmate session, or queue it when the session cannot take it. */
+/** Inject one line into the agent session, or queue it when the session cannot take it. */
 async function deliver(d: RelayDeps, update: TgUpdate, chatId: number, body: string): Promise<void> {
   if (!(await d.session.exists())) {
     await queueInstead(d, update, chatId, body, "session not running");
@@ -107,7 +129,7 @@ async function deliver(d: RelayDeps, update: TgUpdate, chatId: number, body: str
   }
 
   if ((await waitForEmptyComposer(d.session, d)) !== "empty") {
-    await queueInstead(d, update, chatId, body, "unsent terminal input did not clear");
+    await queueInstead(d, update, chatId, body, "agent busy or unsent input did not clear");
     return;
   }
 
@@ -129,7 +151,7 @@ async function relayAttachments(d: RelayDeps, update: TgUpdate, msg: TgMessage, 
   const chatId = msg.chat.id;
   const caption = (msg.caption ?? "").trim();
   const captionText = caption ? collapseNewlines(caption) : "none";
-  const tooLarge = "Attachment is over the 20 MB limit: nothing was sent to firstmate.";
+  const tooLarge = `Attachment is over the 20 MB limit: nothing was sent to ${agentName(d)}.`;
 
   for (const file of files) {
     if (file.fileSize !== undefined && file.fileSize > ATTACHMENT_LIMIT_BYTES) {
@@ -143,7 +165,7 @@ async function relayAttachments(d: RelayDeps, update: TgUpdate, msg: TgMessage, 
       bytes = await d.api.downloadFileByFileId(file.fileId);
     } catch (err) {
       d.log(`update ${update.update_id}: attachment download failed: ${(err as Error).message}`);
-      await say(d, chatId, "Attachment could not be downloaded: nothing was sent to firstmate.");
+      await say(d, chatId, `Attachment could not be downloaded: nothing was sent to ${agentName(d)}.`);
       continue;
     }
     if (bytes.length > ATTACHMENT_LIMIT_BYTES) {
@@ -157,7 +179,7 @@ async function relayAttachments(d: RelayDeps, update: TgUpdate, msg: TgMessage, 
       path = saveAttachment(d.filesDir, bytes, msg.message_id, file, d.now());
     } catch (err) {
       d.log(`update ${update.update_id}: attachment save failed: ${(err as Error).message}`);
-      await say(d, chatId, "Attachment could not be saved: nothing was sent to firstmate.");
+      await say(d, chatId, `Attachment could not be saved: nothing was sent to ${agentName(d)}.`);
       continue;
     }
 
@@ -175,7 +197,7 @@ async function relayVoice(d: RelayDeps, update: TgUpdate, msg: TgMessage): Promi
   const unavailable = d.voiceUnavailable();
   if (unavailable) {
     d.log(`update ${update.update_id}: voice note refused, ${unavailable}`);
-    await say(d, chatId, "Voice notes unavailable: nothing was sent to firstmate.");
+    await say(d, chatId, `Voice notes unavailable: nothing was sent to ${agentName(d)}.`);
     return;
   }
 
@@ -184,7 +206,7 @@ async function relayVoice(d: RelayDeps, update: TgUpdate, msg: TgMessage): Promi
     audio = await d.api.downloadFileByFileId(msg.voice!.file_id);
   } catch (err) {
     d.log(`update ${update.update_id}: voice download failed: ${(err as Error).message}`);
-    await say(d, chatId, "Voice note could not be downloaded: nothing was sent to firstmate.");
+    await say(d, chatId, `Voice note could not be downloaded: nothing was sent to ${agentName(d)}.`);
     return;
   }
 
@@ -203,7 +225,7 @@ async function relayVoice(d: RelayDeps, update: TgUpdate, msg: TgMessage): Promi
   } catch (err) {
     const reason = err instanceof VoiceError ? err.message : "transcription failed";
     d.log(`update ${update.update_id}: transcription failed: ${reason}`);
-    await say(d, chatId, `Voice note could not be transcribed (${reason}): nothing was sent to firstmate.`);
+    await say(d, chatId, `Voice note could not be transcribed (${reason}): nothing was sent to ${agentName(d)}.`);
     return;
   } finally {
     clearTimeout(timer);
@@ -212,7 +234,7 @@ async function relayVoice(d: RelayDeps, update: TgUpdate, msg: TgMessage): Promi
   text = text.trim();
   if (!text) {
     d.log(`update ${update.update_id}: transcription came back empty`);
-    await say(d, chatId, "Voice note could not be transcribed (transcription came back empty): nothing was sent to firstmate.");
+    await say(d, chatId, `Voice note could not be transcribed (transcription came back empty): nothing was sent to ${agentName(d)}.`);
     return;
   }
   d.log(`update ${update.update_id}: voice transcribed, ${text.length} characters`);
@@ -244,7 +266,7 @@ export async function handleUpdate(update: TgUpdate, d: RelayDeps): Promise<void
       await relayAttachments(d, update, msg, files);
       return;
     }
-    await say(d, chatId, "Only text, voice notes, photos, documents, video and audio reach firstmate.");
+    await say(d, chatId, `Only text, voice notes, photos, documents, video and audio reach ${agentName(d)}.`);
     return;
   }
 

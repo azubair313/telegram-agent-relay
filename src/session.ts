@@ -1,8 +1,10 @@
-// The relay's only contact with the primary firstmate session. Each call runs
-// bin/tg-session.sh, which sources firstmate's own bin/fm-backend.sh (read only)
-// and uses its composer, existence and send-text primitives.
+// The relay's contact with the primary agent session. The interface has two
+// implementations: TmuxSession (tmux.ts, the default) and FirstmateSession below,
+// which runs bin/tg-session.sh. That script sources firstmate's own
+// bin/fm-backend.sh (read only) and is used only when the firstmate extra is on.
 
-export type ComposerState = "empty" | "pending" | "pending-unproven" | "unknown";
+/** "busy" means the agent is working or the screen is still changing; "empty" is the only state safe to type into. */
+export type ComposerState = "empty" | "pending" | "pending-unproven" | "busy" | "unknown";
 
 export interface PrimarySession {
   /** True when the primary session's pane still exists. */

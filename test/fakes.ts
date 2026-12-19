@@ -58,6 +58,7 @@ export class FakeSession implements PrimarySession {
 }
 
 export class FakeInbox implements Inbox {
+  available = true;
   notes: { body: string; requestId: string }[] = [];
   statusText = "=== firstmate status ===\n";
   noteOk = true;

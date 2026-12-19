@@ -18,7 +18,8 @@ export type VoiceChoice =
  * The backend the environment asks for. VOICE_BACKEND empty means the setting
  * predates this variable: bedrock when the firstmate home already configures
  * speech-to-text (as before), otherwise none. A new install gets `none` from
- * relay.env.example.
+ * relay.env.example. fmHome is "" when the firstmate extra is off; bedrock needs
+ * the firstmate home's config, so it is never chosen then.
  */
 export function selectVoice(
   fmHome: string,
@@ -26,7 +27,7 @@ export function selectVoice(
   opts: { whisperPython?: string } = {},
 ): VoiceChoice {
   let choice = (env.VOICE_BACKEND ?? "").trim();
-  if (!choice) choice = bedrockConfig(fmHome, env).ok ? "bedrock" : "none";
+  if (!choice) choice = fmHome !== "" && bedrockConfig(fmHome, env).ok ? "bedrock" : "none";
 
   switch (choice) {
     case "none":
@@ -67,6 +68,9 @@ export function selectVoice(
     }
 
     case "bedrock": {
+      if (fmHome === "") {
+        return { ok: false, reason: "bedrock needs the firstmate extra (TG_FIRSTMATE=on)", label: "bedrock" };
+      }
       const cfg = bedrockConfig(fmHome, env);
       if (!cfg.ok) return { ok: false, reason: cfg.reason, label: "bedrock" };
       const missing = toolsAvailable();
