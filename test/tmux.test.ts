@@ -64,12 +64,10 @@ describe("tmux session with a profile", () => {
     expect(await session(pane, { profile: "claude-code" }).exists()).toBe(false);
   });
 
-  test("composer: empty at an idle prompt, busy while working, pending with typed text, unknown with no prompt", async () => {
+  test("composer: empty at an idle prompt, pending with typed text, unknown with no prompt", async () => {
     const pane = new FakePane(CLAUDE_IDLE);
     const s = session(pane, { profile: "claude-code" });
     expect(await s.composer()).toBe("empty");
-    pane.screen = CLAUDE_BUSY;
-    expect(await s.composer()).toBe("busy");
     pane.screen = CLAUDE_TYPED;
     expect(await s.composer()).toBe("pending");
     pane.screen = "a shell prompt $ ";
@@ -117,6 +115,59 @@ describe("tmux session with a profile", () => {
     expect(await s.send("[telegram] hi")).toBe(true);
     expect(pane.keys).toEqual(["Enter"]);
     expect(await s.composer()).toBe("empty");
+  });
+
+  test("composer: Claude Code takes input while it works, so an empty prompt is enough; other agents wait", async () => {
+    const pane = new FakePane(CLAUDE_BUSY);
+    expect(await session(pane, { profile: "claude-code" }).composer()).toBe("empty");
+    pane.screen = CLAUDE_BUSY.replace("│ >        │", "│ > half a th│");
+    expect(await session(pane, { profile: "claude-code" }).composer()).toBe("pending");
+    pane.screen = "• Working (3s • esc to interrupt)\n› \n";
+    expect(await session(pane, { profile: "codex" }).composer()).toBe("busy");
+    pane.screen = "• Working (3s • esc to interrupt)\n› \n";
+    expect(await session(pane, { profile: null, sleep: async () => void (pane.screen += ".") }).composer()).toBe("busy");
+  });
+
+  test("send: Aider is confirmed while it works with the submitted line still showing, and reads busy once output follows", async () => {
+    const pane = new FakePane("Tokens: 1k\n> ");
+    pane.onKey = (_k, p) => {
+      p.screen = "Tokens: 1k\n> [telegram] hi\n";
+    };
+    const s = session(pane, { profile: "aider" });
+    expect(await s.send("[telegram] hi")).toBe(true);
+    expect(pane.keys).toEqual(["Enter"]);
+    pane.screen = "Tokens: 1k\n> [telegram] hi\n\nHello, I am look";
+    expect(await s.composer()).toBe("busy");
+    pane.screen += "ing.\n> ";
+    expect(await s.composer()).toBe("empty");
+  });
+
+  test("auto profile: generic until the agent shows up, then its profile is used", async () => {
+    const pane = new FakePane("user@host:~$ ");
+    const cmd = { name: "bash" };
+    const originalRun = pane.run;
+    pane.run = async (args) =>
+      args[0] === "display-message" && args.includes("#{pane_current_command}")
+        ? { code: 0, stdout: `${cmd.name}\n`, stderr: "" }
+        : originalRun(args);
+    const logged: string[] = [];
+    const waits: number[] = [];
+    const s = new TmuxSession("work:0", {
+      profile: "auto",
+      stableMs: 1500,
+      tmux: pane.run,
+      sleep: async (ms) => void waits.push(ms),
+      settleMs: 0,
+      log: (l) => void logged.push(l),
+    });
+    expect(await s.composer()).toBe("empty");
+    expect(waits).toEqual([1500]);
+    cmd.name = "claude";
+    pane.screen = CLAUDE_TYPED;
+    expect(await s.composer()).toBe("pending");
+    expect(logged).toEqual(["profile: claude-code (detected)"]);
+    cmd.name = "bash";
+    expect(await s.composer()).toBe("pending");
   });
 
   test("send: refuses to type over unsent text", async () => {

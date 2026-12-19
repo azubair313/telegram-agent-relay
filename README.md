@@ -80,7 +80,8 @@ running unchanged. To move to the new names:
 ## Agent profiles
 
 A profile says how one agent shows that it is busy, that its prompt is empty, and that the prompt
-holds unsent text. The relay types only when the agent is idle and the prompt is empty. The profile
+holds unsent text. The relay types only when the agent is idle and the prompt is empty. Claude Code
+queues input typed while it works, so for `claude-code` an empty prompt is enough. The profile
 also gives the key that submits (`Enter` for all of them).
 
 | Profile | Detected by | Verified |
@@ -93,8 +94,9 @@ also gives the key that submits (`Enter` for all of them).
 | `cursor` | process `cursor-agent` | no, best effort |
 | `generic` | none | the screen must stay unchanged for `TG_SCREEN_STABLE_MS` |
 
-With `auto`, the relay detects the profile at start: first from the pane's process name, then from
-the screen. If nothing matches, it uses `generic`. Set the profile explicitly if detection is wrong.
+With `auto`, the relay detects the profile from the pane's process name, then from the screen. Until
+an agent is recognised it uses `generic` and tries again on the next message, so the relay may start
+before the agent. Set the profile explicitly if detection is wrong.
 A screen with a live clock or spinner may never look stable, so the generic mode may queue or refuse
 messages. Use a profile in that case.
 

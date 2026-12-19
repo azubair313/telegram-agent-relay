@@ -140,6 +140,11 @@ describe("screen classification", () => {
     expect(classifyScreen(PROFILES.aider, screen)).toEqual({ busy: false, idle: true, pending: false });
   });
 
+  test("aider: a submitted line with output below it is busy, not pending", () => {
+    expect(classifyScreen(PROFILES.aider, "> [telegram] hi\n\nWorking on it")).toEqual({ busy: true, idle: false, pending: false });
+    expect(classifyScreen(PROFILES.aider, "> [telegram] hi\n\n").pending).toBe(true);
+  });
+
   test("aider has no busy marker", () => {
     expect(classifyScreen(PROFILES.aider, "Tokens: 1k\n> ").busy).toBe(false);
     expect(classifyScreen(PROFILES.aider, "Tokens: 1k\n> ").idle).toBe(true);

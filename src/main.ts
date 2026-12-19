@@ -11,7 +11,7 @@ import { loadConfig, redact, type Config } from "./config.ts";
 import { FirstmateInbox, NoInbox, type Inbox } from "./inbox.ts";
 import { configProblem, requireSessionTarget } from "./config.ts";
 import { handleUpdate, VOICE_TIMEOUT_MS, type RelayDeps } from "./relay.ts";
-import { profileByName, detectProfile, type AgentProfile } from "./profiles.ts";
+import { profileByName } from "./profiles.ts";
 import { FirstmateSession, type PrimarySession } from "./session.ts";
 import { StateStore, processAlive } from "./state.ts";
 import { BotApi, TelegramError } from "./telegram.ts";
@@ -43,24 +43,17 @@ function pluginPollerAlive(pidFile: string): number | null {
 
 /**
  * The tmux session for the agent. TG_PROFILE auto detects the agent from the pane's
- * process name, then from the screen; when nothing matches the generic mode is used.
+ * process name, then from the screen, and keeps trying until the agent is recognised;
+ * until then the generic mode is used.
  */
-async function tmuxSession(cfg: Config, log: (line: string) => void): Promise<PrimarySession> {
-  const choice = profileByName(cfg.profile);
-  let profile: AgentProfile | null = null;
-  if (choice === "auto") {
-    const cmd = await runTmux(["display-message", "-p", "-t", cfg.target, "#{pane_current_command}"]);
-    const screen = await runTmux(["capture-pane", "-p", "-J", "-t", cfg.target, "-S", "-60"]);
-    profile = detectProfile(cmd.stdout, screen.stdout);
-    log(`profile: ${profile ? profile.name : "generic (agent not recognised)"}`);
-  } else {
-    profile = choice;
-    log(`profile: ${profile ? profile.name : "generic"}`);
-  }
+function tmuxSession(cfg: Config, log: (line: string) => void): PrimarySession {
+  const profile = profileByName(cfg.profile);
+  log(`profile: ${profile === "auto" ? "auto (detected from the pane when the agent is seen)" : profile ? profile.name : "generic"}`);
   return new TmuxSession(cfg.target, {
     profile,
     stableMs: cfg.stableMs,
     tmux: runTmux,
+    log,
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   });
 }
@@ -104,7 +97,7 @@ async function main(): Promise<number> {
         target: cfg.target,
         fmHome: cfg.fmHome,
       })
-    : await tmuxSession(cfg, log);
+    : tmuxSession(cfg, log);
   const inbox: Inbox = cfg.firstmate ? new FirstmateInbox(cfg.fmHome) : new NoInbox();
 
   // Voice is chosen once at start from relay.env (VOICE_BACKEND). Restart after changing it.

@@ -109,7 +109,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     target: env.TG_TARGET ?? legacyTarget,
     backend: env.TG_BACKEND ?? env.FM_SUPERVISOR_BACKEND ?? "tmux",
     profile: env.TG_PROFILE?.trim() || "auto",
-    stableMs: Number.parseInt(env.TG_SCREEN_STABLE_MS ?? "", 10) || 1500,
+    stableMs: env.TG_SCREEN_STABLE_MS?.trim() ? Number(env.TG_SCREEN_STABLE_MS) : 1500,
     stateDir,
     filesDir: join(stateDir, "files"),
     pluginPidFile: env.TG_PLUGIN_PID_FILE ?? join(channelDir, "bot.pid"),

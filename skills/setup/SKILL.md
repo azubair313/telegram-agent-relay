@@ -71,8 +71,8 @@ and keep only that one id in the list.
    generic mode waits until the screen stops changing before it types.
 4. Leave `TG_FIRSTMATE=off` unless the user runs the firstmate supervisor.
 
-Restart the relay after any change to `relay.env`. Profile detection runs at start, so start the
-agent before the relay.
+Restart the relay after any change to `relay.env`. With `auto`, the relay keeps trying to detect the
+agent until it sees it, so the agent may start after the relay.
 
 ## 5. Stop the other Telegram poller
 

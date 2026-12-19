@@ -43,6 +43,13 @@ export interface AgentProfile {
   readonly signature: RegExp;
   /** tmux key name that submits the prompt. */
   readonly submitKey: string;
+  /** The agent queues input typed while it works, so an empty prompt is enough to deliver. */
+  readonly typesWhileBusy?: boolean;
+  /**
+   * The submitted line stays on screen looking like typed input, so a submit cannot be
+   * confirmed from the screen. Once output follows that line, the agent is working.
+   */
+  readonly submittedStaysOnScreen?: boolean;
 }
 
 export const PROFILES: Record<ProfileName, AgentProfile> = {
@@ -58,6 +65,7 @@ export const PROFILES: Record<ProfileName, AgentProfile> = {
     placeholder: /^Try ".*"$/,
     signature: /Claude Code/,
     submitKey: "Enter",
+    typesWhileBusy: true,
   },
   codex: {
     name: "codex",
@@ -97,6 +105,7 @@ export const PROFILES: Record<ProfileName, AgentProfile> = {
     pending: /^> (.+?)\s*$/,
     signature: /\baider v\d/i,
     submitKey: "Enter",
+    submittedStaysOnScreen: true,
   },
   cursor: {
     name: "cursor",
@@ -128,9 +137,12 @@ export function classifyScreen(profile: AgentProfile, screen: string): ScreenSta
   const text = lines.join("\n");
   const busy = profile.busy.test(text);
   const idle = profile.idle.test(text);
-  const live = lines.findLast((line) => profile.idle.test(line) || profile.pending.test(line));
-  const typed = live === undefined ? "" : (profile.pending.exec(live)?.[1] ?? "").trim();
+  const at = lines.findLastIndex((line) => profile.idle.test(line) || profile.pending.test(line));
+  const typed = at < 0 ? "" : (profile.pending.exec(lines[at]!)?.[1] ?? "").trim();
   const pending = typed !== "" && !(profile.placeholder?.test(typed) ?? false);
+  if (pending && profile.submittedStaysOnScreen && lines.slice(at + 1).some((line) => line.trim() !== "")) {
+    return { busy: true, idle: false, pending: false };
+  }
   return { busy, idle, pending };
 }
 

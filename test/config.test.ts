@@ -73,4 +73,12 @@ describe("config keys", () => {
     const cfg = loadConfig({ ...base(), TG_TARGET: "x:0", TG_SCREEN_STABLE_MS: "50" });
     expect(configProblem(cfg)).toMatch(/TG_SCREEN_STABLE_MS/);
   });
+
+  test("a stable time that is not a whole number is refused, not replaced by the default", () => {
+    for (const raw of ["2s", "0", "1.5"]) {
+      const cfg = loadConfig({ ...base(), TG_TARGET: "x:0", TG_SCREEN_STABLE_MS: raw });
+      expect(configProblem(cfg)).toMatch(/TG_SCREEN_STABLE_MS/);
+    }
+    expect(loadConfig({ ...base(), TG_TARGET: "x:0" }).stableMs).toBe(1500);
+  });
 });
