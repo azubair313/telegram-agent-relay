@@ -4,25 +4,32 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { PROFILE_CHOICES, PROFILE_NAMES } from "./profiles.ts";
 
 export interface Config {
   /** Bot token. Never log it; use redact() on any text that may contain it. */
   token: string;
   /** Telegram channel access file; allowFrom lists the one admitted user id. */
   accessFile: string;
-  /** Firstmate home whose bin/ and state/ this relay uses. Read-only. */
+  /** True when the firstmate extra is on: inbox fallback, /status, firstmate's pane helpers. */
+  firstmate: boolean;
+  /** Firstmate home whose bin/ this relay uses when the firstmate extra is on. Read-only. */
   fmHome: string;
-  /** tmux target (or backend endpoint) of the primary firstmate session. */
-  sessionTarget: string;
-  /** Backend that hosts the primary session. Defaults to tmux. */
-  sessionBackend: string;
+  /** Pane or endpoint of the agent session: a tmux target such as firstmate:0, or a herdr endpoint. */
+  target: string;
+  /** Session backend: tmux (default) or, with the firstmate extra, any backend firstmate supports. */
+  backend: string;
+  /** TG_PROFILE: auto, a profile name, or generic. */
+  profile: string;
+  /** Generic profile: how long the screen must stay unchanged before it counts as idle. */
+  stableMs: number;
   /** Directory holding offset, pending-reply and pid files. Outside the repo. */
   stateDir: string;
   /** Private folder for files sent from Telegram: one YYYY-MM-DD sub-folder per day. */
   filesDir: string;
   /** Claude Code Telegram plugin pid file; a live poller there blocks startup. */
   pluginPidFile: string;
-  /** This project's bin/tg-session.sh helper. */
+  /** This project's bin/tg-session.sh helper, used only with the firstmate extra. */
   sessionHelper: string;
 }
 
@@ -51,13 +58,33 @@ export function redact(text: string, token: string): string {
   return text.split(token).join("<token>");
 }
 
-/** The relay refuses to run without an explicit primary-session target. */
+/** The relay refuses to run without an explicit session target. */
 export function requireSessionTarget(cfg: Config): void {
-  if (!cfg.sessionTarget) {
-    throw new Error(
-      "FM_SUPERVISOR_TARGET is not set: name the primary session pane, e.g. firstmate:0 (see README)",
-    );
+  if (!cfg.target) {
+    throw new Error("TG_TARGET is not set: name the agent's tmux pane, e.g. work:0 (see README)");
   }
+}
+
+/** Refuse settings that cannot work together. Returns the reason, or null when the config is usable. */
+export function configProblem(cfg: Config): string | null {
+  if (cfg.backend !== "tmux" && !cfg.firstmate) {
+    return `TG_BACKEND "${cfg.backend}" needs the firstmate extra (TG_FIRSTMATE=on); without it only tmux is supported`;
+  }
+  if (cfg.profile !== "auto" && cfg.profile !== "generic" && !(PROFILE_NAMES as readonly string[]).includes(cfg.profile)) {
+    return `TG_PROFILE "${cfg.profile}" is not one of ${PROFILE_CHOICES.join(", ")}`;
+  }
+  if (!Number.isSafeInteger(cfg.stableMs) || cfg.stableMs < 100) {
+    return "TG_SCREEN_STABLE_MS must be a whole number of milliseconds, at least 100";
+  }
+  return null;
+}
+
+function onOff(raw: string | undefined): boolean | null {
+  if (raw === undefined || raw.trim() === "") return null;
+  const v = raw.trim().toLowerCase();
+  if (v === "on" || v === "1" || v === "true") return true;
+  if (v === "off" || v === "0" || v === "false") return false;
+  throw new Error(`TG_FIRSTMATE "${raw}" is not on or off`);
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -68,15 +95,21 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (!token) {
     throw new Error(`no TELEGRAM_BOT_TOKEN found in ${envFile}`);
   }
+  // Settings from before the rename are still read, so an existing relay.env keeps working.
+  // Without TG_FIRSTMATE, a legacy FM_SUPERVISOR_TARGET means the firstmate extra stays on.
+  const legacyTarget = env.FM_SUPERVISOR_TARGET ?? "";
+  const firstmate = onOff(env.TG_FIRSTMATE) ?? legacyTarget !== "";
   const fmHome = env.FM_HOME ?? join(home, "repos", "firstmate");
   const stateDir = env.TG_STATE_DIR ?? join(home, ".local", "state", "telegram-relay");
   return {
     token,
     accessFile: env.TG_ACCESS_FILE ?? join(channelDir, "access.json"),
+    firstmate,
     fmHome,
-    // Required by the relay only (see requireSessionTarget); tg-reply does not need it.
-    sessionTarget: env.FM_SUPERVISOR_TARGET ?? "",
-    sessionBackend: env.FM_SUPERVISOR_BACKEND ?? "tmux",
+    target: env.TG_TARGET ?? legacyTarget,
+    backend: env.TG_BACKEND ?? env.FM_SUPERVISOR_BACKEND ?? "tmux",
+    profile: env.TG_PROFILE?.trim() || "auto",
+    stableMs: env.TG_SCREEN_STABLE_MS?.trim() ? Number(env.TG_SCREEN_STABLE_MS) : 1500,
     stateDir,
     filesDir: join(stateDir, "files"),
     pluginPidFile: env.TG_PLUGIN_PID_FILE ?? join(channelDir, "bot.pid"),

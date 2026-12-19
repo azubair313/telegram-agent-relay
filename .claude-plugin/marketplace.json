@@ -1,0 +1,13 @@
+{
+  "name": "telegram-agent-relay",
+  "owner": {
+    "name": "sylergy-zubair"
+  },
+  "plugins": [
+    {
+      "name": "telegram-relay",
+      "source": "./",
+      "description": "Message a terminal agent session from Telegram and get replies back."
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "name": "telegram-relay",
+  "version": "0.2.0",
+  "description": "Message a terminal agent session from Telegram and get replies back. Adds a setup skill and the /tg-reply command. The relay itself runs as a user service, installed by install.sh.",
+  "keywords": [
+    "telegram",
+    "relay",
+    "tmux",
+    "agent",
+    "voice-notes"
+  ],
+  "network": {
+    "hosts": [
+      "api.telegram.org"
+    ]
+  }
+}

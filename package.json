@@ -2,7 +2,7 @@
   "name": "telegram-relay",
   "version": "0.1.0",
   "private": true,
-  "description": "Relays a single allowlisted Telegram user to the local firstmate primary session.",
+  "description": "Relays a single allowlisted Telegram user to a terminal agent session (tmux).",
   "type": "module",
   "scripts": {
     "start": "bun run src/main.ts",

@@ -1,0 +1,21 @@
+# systemd --user unit template for the Telegram relay. install.sh fills in the
+# two @...@ values and writes the result to ~/.config/systemd/user/. Do not edit the
+# installed copy by hand: re-run install.sh instead.
+
+[Unit]
+Description=Telegram relay to the agent session in tmux
+After=default.target
+
+[Service]
+Type=simple
+WorkingDirectory=@PROJECT_DIR@
+# Non-secret settings only. The bot token is not here: it is read from
+# ~/.claude/channels/telegram/.env (TELEGRAM_BOT_TOKEN).
+EnvironmentFile=%h/.config/telegram-relay/relay.env
+Environment=PATH=%h/.bun/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=@BUN@ run src/main.ts
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
