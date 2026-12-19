@@ -150,8 +150,8 @@ export function classifyScreen(profile: AgentProfile, screen: string): ScreenSta
 const SHELLS = ["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh"];
 
 /**
- * Pick the profile for a pane. The process name wins; otherwise the screen is
- * searched for the agent's signature. Null means the agent is not recognised,
+ * Pick the profile for a pane. The process name wins; otherwise the screen must
+ * show both the agent's signature and its prompt. Null means the agent is not recognised,
  * and the caller falls back to the generic mode.
  */
 export function detectProfile(command: string, screen: string): AgentProfile | null {
@@ -164,7 +164,7 @@ export function detectProfile(command: string, screen: string): AgentProfile | n
   const lines = tail(screen).join("\n");
   for (const name of PROFILE_NAMES) {
     const p = PROFILES[name];
-    if (p.signature.test(lines)) return p;
+    if (p.signature.test(lines) && classifyScreen(p, screen).idle) return p;
   }
   return null;
 }

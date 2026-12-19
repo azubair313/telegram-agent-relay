@@ -69,6 +69,12 @@ describe("profile detection", () => {
     }
   });
 
+  test("an agent's name on screen without its prompt is not a match", () => {
+    for (const cmd of ["git", "less", "vim", "man"]) {
+      expect(detectProfile(cmd, "commit 1a2b\n    Generated with Claude Code\n    OpenAI Codex, opencode\n:")).toBeNull();
+    }
+  });
+
   test("an unrecognised agent gives null, which means generic", () => {
     expect(detectProfile("vim", "just some text")).toBeNull();
   });

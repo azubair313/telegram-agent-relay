@@ -143,8 +143,8 @@ describe("tmux session with a profile", () => {
   });
 
   test("auto profile: generic until the agent shows up, then its profile is used", async () => {
-    const pane = new FakePane("user@host:~$ git log\nGenerated with Claude Code\nuser@host:~$ ");
-    const cmd = { name: "bash" };
+    const pane = new FakePane("commit 1a2b\n    Generated with Claude Code\n:");
+    const cmd = { name: "less" };
     const originalRun = pane.run;
     pane.run = async (args) =>
       args[0] === "display-message" && args.includes("#{pane_current_command}")
