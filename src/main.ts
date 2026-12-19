@@ -84,7 +84,7 @@ async function main(): Promise<number> {
   if (poller !== null) {
     console.error(
       `telegram-relay: the Claude Code Telegram plugin poller is running (pid ${poller}) and would ` +
-        "consume the same updates. Stop or disable that plugin first (see README: Poller conflict).",
+        "consume the same updates. Stop or disable that plugin first (see README: Troubleshooting).",
     );
     return 1;
   }

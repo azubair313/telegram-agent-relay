@@ -49,8 +49,10 @@ running `./install.sh` again.
 
 ```sh
 ./install.sh            # writes the config template and the systemd unit; does not start it
-./install.sh --now      # the same, and starts the service
 ```
+
+Do not start the service yet. It needs the token, the allowlist and `TG_TARGET` from the setup
+steps below, and setup step 8 starts it.
 
 `install.sh` runs in user space, with no sudo. It needs Bun on your `PATH` or at `~/.bun/bin/bun`.
 If Bun is missing, it prints the install command and stops. It never writes your bot token, and it
@@ -98,34 +100,30 @@ Then:
    {"allowFrom": ["<your id>"]}
    ```
 
-5. **Write the config.** Copy the template and edit it:
-
-   ```sh
-   mkdir -p ~/.config/telegram-relay
-   cp relay.env.example ~/.config/telegram-relay/relay.env
-   ```
-
+5. **Write the config.** Edit `~/.config/telegram-relay/relay.env`, which `install.sh` wrote from
+   `relay.env.example` (it never overwrites an existing one).
    Set `TG_TARGET` to your agent's pane. Find it with `tmux list-panes -a`; it looks like `work:0`.
    Leave `TG_PROFILE=auto` unless detection fails. See [Configuration](#configuration).
-6. **Choose the target session.** Start your agent in that tmux pane before the relay, so the
-   profile is detected at start. If you change the agent or the pane, restart the relay.
-7. **Install and start the service.** Run `./install.sh --now` (or `./install.sh` and then
+6. **Choose the target session.** Start your agent in that tmux pane. With `TG_PROFILE=auto`, the
+   profile is detected on the first message where the agent is recognised, and kept until the relay
+   restarts. If you change the agent or the pane, restart the relay.
+7. **Turn off the Claude Code Telegram plugin's poller** if you have it enabled. Telegram allows only
+   one poller per bot token. The relay refuses to start while the plugin's poller runs.
+8. **Install and start the service.** Run `./install.sh --now` (or `./install.sh` and then
    `systemctl --user enable --now telegram-relay`). Check it with
    `systemctl --user status telegram-relay`. The log should show `profile:` and `relay started`.
-8. **Choose voice notes.** Leave `VOICE_BACKEND=none` for no voice, or pick one option from
+9. **Choose voice notes.** Leave `VOICE_BACKEND=none` for no voice, or pick one option from
    [Voice notes](#voice-notes). Restart the relay after any change.
-9. **Turn on Telegram two-step verification.** In Telegram, go to Settings, Privacy and Security,
-   Two-Step Verification. A stolen Telegram account can message the bot, so do this before you rely
-   on the relay.
-10. **Add the reply rule to your agent.** Copy [`docs/agents-md-snippet.md`](docs/agents-md-snippet.md)
+10. **Turn on Telegram two-step verification.** In Telegram, go to Settings, Privacy and Security,
+    Two-Step Verification. A stolen Telegram account can message the bot, so do this before you rely
+    on the relay.
+11. **Add the reply rule to your agent.** Copy [`docs/agents-md-snippet.md`](docs/agents-md-snippet.md)
     into the agent's `AGENTS.md` (or `CLAUDE.md` for Claude Code). The snippet calls `tg-reply` by
     name, but it is not on your `PATH`, so replace `tg-reply` with the full path of this checkout's
     `bin/tg-reply`, for example `/home/you/telegram-relay/bin/tg-reply`.
-11. **Run a two-way test.** Send `hello` from Telegram. Your agent's pane should show a line that
+12. **Run a two-way test.** Send `hello` from Telegram. Your agent's pane should show a line that
     starts with `[telegram] hello`. Ask the agent to reply; the reply should arrive in Telegram. If
     voice is on, send a voice note and check for `Heard: …`.
-12. **Turn off the Claude Code Telegram plugin's poller** if you have it enabled. Telegram allows only
-    one poller per bot token. The relay refuses to start while the plugin's poller runs.
 
 ## Configuration
 
@@ -173,10 +171,10 @@ The profile also gives the key that submits (`Enter` for all of them).
 | --- | --- | --- |
 | `claude-code` | process `claude`, or "Claude Code" and its prompt on screen | yes: bordered `│ > │` box or `❯` prompt, and "esc to interrupt" |
 | `codex` | process `codex`, or "OpenAI Codex" and its prompt on screen | yes: `›` prompt |
-| `gemini` | process `gemini` | no, best effort |
-| `opencode` | process `opencode` | no, best effort |
-| `aider` | process `aider` | no, best effort (Aider has no busy marker) |
-| `cursor` | process `cursor-agent` | no, best effort |
+| `gemini` | process `gemini`, or "Gemini CLI" and its prompt on screen | no, best effort |
+| `opencode` | process `opencode`, or "opencode" and its prompt on screen | no, best effort |
+| `aider` | process `aider`, or "aider v<version>" and its prompt on screen | no, best effort (Aider has no busy marker) |
+| `cursor` | process `cursor-agent`, or "Cursor Agent" and its prompt on screen | no, best effort |
 | `generic` | none | the screen must stay unchanged for `TG_SCREEN_STABLE_MS` |
 
 With `auto`, the relay detects the profile from the pane's process name, then from the screen. A
@@ -188,7 +186,7 @@ A screen with a live clock or spinner may never look stable, so generic mode may
 messages. Use a named profile in that case.
 
 Only the profiles marked "yes" have been checked against that agent's real screen. For the others,
-test the two-way test in step 11 before you rely on them.
+run the two-way test in step 12 before you rely on them.
 
 ## Voice notes
 
@@ -283,7 +281,7 @@ failure, with the error on stderr and no token in it.
   Messages from anyone else are dropped without a reply.
 - **Token.** Keep the bot token in `~/.claude/channels/telegram/.env` with mode 600. Never paste it
   into chat, a commit, or an issue. The relay never logs or prints it.
-- **Two-step verification.** Turn it on for your Telegram account (see step 9).
+- **Two-step verification.** Turn it on for your Telegram account (see step 10).
 - **What a message can do.** A message is typed into your agent as if you typed it. The agent may
   run commands, edit files and spend money on your accounts. Only send what you would type yourself.
 - **Voice and attachments.** Audio and files leave the machine only when you choose a cloud voice
