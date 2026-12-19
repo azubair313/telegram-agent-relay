@@ -3,6 +3,7 @@
 // works. Run with `bun run start`, or as the systemd --user unit in systemd/.
 
 import { readAllowlist } from "./allowlist.ts";
+import { cleanupOldFiles } from "./attachments.ts";
 import { readFileSync } from "node:fs";
 import { loadConfig, redact, requireSessionTarget, type Config } from "./config.ts";
 import { FirstmateInbox } from "./inbox.ts";
@@ -15,6 +16,7 @@ import { toolsAvailable, transcribeOgg, voiceConfig } from "./transcribe.ts";
 const TYPING_TICK_MS = 4_000;
 const CONFLICT_BACKOFF_MS = 30_000;
 const ERROR_BACKOFF_MS = 5_000;
+const CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 function envInt(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
   const raw = env[name];
@@ -77,6 +79,7 @@ async function main(): Promise<number> {
     session,
     inbox,
     state,
+    filesDir: cfg.filesDir,
     allowlist: () => readAllowlist(cfg.accessFile),
     voiceUnavailable: () => {
       const v = voiceConfig(cfg.fmHome);
@@ -122,6 +125,18 @@ async function main(): Promise<number> {
       log(`typing indicator failed: ${(err as Error).message}`);
     }
   }, TYPING_TICK_MS);
+
+  // Attachment clean-up: on start and once a day, delete files older than 30 days.
+  const cleanup = () => {
+    try {
+      const removed = cleanupOldFiles(cfg.filesDir, deps.now());
+      if (removed > 0) log(`clean-up: removed ${removed} saved file(s) older than 30 days`);
+    } catch (err) {
+      log(`clean-up failed: ${(err as Error).message}`);
+    }
+  };
+  cleanup();
+  setInterval(cleanup, CLEANUP_INTERVAL_MS);
 
   let offset = state.readOffset();
   log(`relay started; polling Telegram from update ${offset}`);

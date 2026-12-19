@@ -2,13 +2,15 @@
 
 import type { ComposerState, PrimarySession } from "../src/session.ts";
 import type { Inbox } from "../src/inbox.ts";
-import type { TelegramApi, TgUpdate } from "../src/telegram.ts";
+import type { TelegramApi, TgMessage, TgUpdate } from "../src/telegram.ts";
 
 export class FakeApi implements TelegramApi {
   sent: { chatId: number | string; text: string }[] = [];
   typing: (number | string)[] = [];
   updates: TgUpdate[] = [];
   files = new Map<string, Uint8Array>();
+  /** Every file id asked for, so tests can prove a file was never downloaded. */
+  downloads: string[] = [];
 
   async getUpdates(): Promise<TgUpdate[]> {
     const out = this.updates;
@@ -22,6 +24,7 @@ export class FakeApi implements TelegramApi {
     this.typing.push(chatId);
   }
   async downloadFileByFileId(fileId: string): Promise<Uint8Array> {
+    this.downloads.push(fileId);
     const f = this.files.get(fileId);
     if (!f) throw new Error(`no file ${fileId}`);
     return f;
@@ -78,5 +81,13 @@ export function voiceUpdate(id: number, from: number, fileId: string): TgUpdate 
   return {
     update_id: id,
     message: { message_id: id, from: { id: from }, chat: { id: from, type: "private" }, voice: { file_id: fileId } },
+  };
+}
+
+/** A message carrying files: pass the Telegram fields (photo, document, video, audio, caption, media_group_id). */
+export function fileUpdate(id: number, from: number, fields: Partial<TgMessage>): TgUpdate {
+  return {
+    update_id: id,
+    message: { message_id: id, from: { id: from }, chat: { id: from, type: "private" }, ...fields },
   };
 }

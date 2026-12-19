@@ -33,6 +33,7 @@ function deps(over: Partial<RelayDeps> & { session?: FakeSession; api?: FakeApi;
     session,
     inbox,
     state: new StateStore(dir),
+    filesDir: join(dir, "files"),
     allowlist: () => new Set([String(OWNER)]),
     voiceUnavailable: () => "no speech-to-text model is configured",
     transcribe: async () => "spoken words",

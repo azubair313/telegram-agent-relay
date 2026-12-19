@@ -18,6 +18,8 @@ Behaviour:
 - **Voice notes:** transcribed with the same Bedrock call `bin/fm-inbox.sh say` uses,
   configured by the same `config/inbox-*` files. With no transcriber configured, the
   reply is "Voice notes unavailable" and nothing is injected.
+- **Attachments:** photos, documents, video and audio are downloaded, saved and
+  announced to firstmate by path. See [Attachments](#attachments).
 - **`/status`:** answered from `fm-inbox.sh status`. Nothing is injected.
 - **Out:** `tg-reply` sends firstmate's answer. Text is sent plain (no Markdown parsing)
   and split at Telegram's 4096-character limit.
@@ -96,6 +98,34 @@ Switching off removes nothing from Telegram, and the Claude Code Telegram plugin
 touched. Messages sent while the relay is off wait at Telegram (for up to about 24 hours) and are
 read when it starts again.
 
+## Attachments
+
+A photo, document, video or audio file sent to the bot is downloaded and saved, and
+firstmate gets one line per file with the saved path:
+
+```
+[telegram] attachment: /home/ubuntu/.local/state/telegram-relay/files/2026-12-19/42-Report_Q1.pdf (application/pdf, 183204 bytes) caption: see attached
+```
+
+- **Where:** `<TG_STATE_DIR>/files/YYYY-MM-DD/` (default `~/.local/state/telegram-relay/files/`),
+  one folder per UTC day. The folder is mode 0700 and each file 0600.
+- **Names:** `<message id>-<sanitised name>`. The sender's name keeps only its last path
+  component, loses leading dots and dashes, has other unsafe characters replaced by `_`, and
+  is capped at 100 characters with its extension kept. Photos are named `photo.jpg`. A file is
+  never written outside its day folder, and an existing file is never overwritten.
+- **Albums:** Telegram sends each album item as its own message, so each file gets its own line.
+- **Limit:** Telegram's 20 MB bot download limit (20 MiB here). A larger file, or one whose
+  download fails, is not saved or injected. The sender gets a short reply saying why.
+- **Access:** only the allowlisted user's files are downloaded. Any other sender's file is
+  dropped before any download.
+- **Delivery:** the line follows the same rules as text: the composer wait, and the firstmate
+  inbox when the session is down. The file is saved before the line is queued.
+- **Clean-up:** on start and once a day, saved files older than 30 days (by modification
+  time) are deleted, and day folders left empty are removed. Nothing outside `files/` is touched.
+- **Not read by the relay:** the relay never opens a file. Firstmate reads the file at the path.
+- **Secrets:** the bot token and the Telegram file URL (which contains the token) never appear
+  in a log, a line, or a saved path.
+
 ## Reply command
 
 Firstmate calls this to answer where a Telegram message came from:
@@ -136,7 +166,9 @@ cd /home/ubuntu/repos/firstmate/projects/telegram-relay && ~/.bun/bin/bun test
 
 The tests use fakes for Telegram, the primary session and the inbox. They cover the
 allowlist, message splitting, waiting for terminal input, the session-down fallback, voice
-handling, `/status`, reply targeting and token redaction. They talk to nothing real.
+handling, `/status`, reply targeting, token redaction, and attachments (photo, document,
+video, audio and album handling; name sanitising and path traversal; the 20 MB refusal;
+a non-allowlisted sender's file never downloaded; clean-up age). They talk to nothing real.
 
 ## Files
 
@@ -149,6 +181,7 @@ handling, `/status`, reply targeting and token redaction. They talk to nothing r
 | `src/inbox.ts` | fallback and `/status`, via `fm-inbox.sh` |
 | `src/transcribe.ts` | voice transcription, mirroring `fm-inbox.sh say` |
 | `src/telegram.ts` | Bot API client (long polling) |
+| `src/attachments.ts` | file names, saving and clean-up of files sent from Telegram |
 | `src/allowlist.ts`, `src/split.ts`, `src/state.ts`, `src/config.ts` | allowlist, splitting, durable state, config |
 | `systemd/telegram-relay.service` | `--user` unit (not installed) |
 | `relay.env.example` | non-secret settings template |

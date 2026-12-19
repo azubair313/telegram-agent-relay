@@ -18,6 +18,8 @@ export interface Config {
   sessionBackend: string;
   /** Directory holding offset, pending-reply and pid files. Outside the repo. */
   stateDir: string;
+  /** Private folder for files sent from Telegram: one YYYY-MM-DD sub-folder per day. */
+  filesDir: string;
   /** Claude Code Telegram plugin pid file; a live poller there blocks startup. */
   pluginPidFile: string;
   /** This project's bin/tg-session.sh helper. */
@@ -67,6 +69,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error(`no TELEGRAM_BOT_TOKEN found in ${envFile}`);
   }
   const fmHome = env.FM_HOME ?? join(home, "repos", "firstmate");
+  const stateDir = env.TG_STATE_DIR ?? join(home, ".local", "state", "telegram-relay");
   return {
     token,
     accessFile: env.TG_ACCESS_FILE ?? join(channelDir, "access.json"),
@@ -74,7 +77,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // Required by the relay only (see requireSessionTarget); tg-reply does not need it.
     sessionTarget: env.FM_SUPERVISOR_TARGET ?? "",
     sessionBackend: env.FM_SUPERVISOR_BACKEND ?? "tmux",
-    stateDir: env.TG_STATE_DIR ?? join(home, ".local", "state", "telegram-relay"),
+    stateDir,
+    filesDir: join(stateDir, "files"),
     pluginPidFile: env.TG_PLUGIN_PID_FILE ?? join(channelDir, "bot.pid"),
     sessionHelper: join(import.meta.dir, "..", "bin", "tg-session.sh"),
   };

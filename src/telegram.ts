@@ -21,13 +21,35 @@ export interface TgVoice {
   mime_type?: string;
 }
 
+export interface TgPhotoSize {
+  file_id: string;
+  width: number;
+  height: number;
+  file_size?: number;
+}
+
+/** A document, video or audio file. Only the fields the relay reads are listed. */
+export interface TgFileRef {
+  file_id: string;
+  file_name?: string;
+  mime_type?: string;
+  file_size?: number;
+}
+
 export interface TgMessage {
   message_id: number;
   from?: TgUser;
   chat: TgChat;
   date?: number;
   text?: string;
+  caption?: string;
+  /** Messages sent as one album share this id; Telegram sends each item as its own message. */
+  media_group_id?: string;
   voice?: TgVoice;
+  photo?: TgPhotoSize[];
+  document?: TgFileRef;
+  video?: TgFileRef;
+  audio?: TgFileRef;
 }
 
 export interface TgUpdate {
