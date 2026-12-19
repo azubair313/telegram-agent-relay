@@ -48,8 +48,10 @@ Ask the user where they cloned this repo, then from that checkout:
 
 ```sh
 mkdir -p ~/.config/telegram-relay
-cp relay.env.example ~/.config/telegram-relay/relay.env
+cp -n relay.env.example ~/.config/telegram-relay/relay.env
 ```
+
+`cp -n` keeps an existing `relay.env`. If the user already has one, edit it in place.
 
 Create the access file for the Claude Telegram channel with the user's id. Its
 content is exactly:
