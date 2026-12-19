@@ -50,8 +50,12 @@ export const PROFILES: Record<ProfileName, AgentProfile> = {
     name: "claude-code",
     commands: ["claude"],
     busy: /esc to interrupt/i,
-    idle: /^\s*[│|]\s?[>❯]/m,
-    pending: /^\s*[│|]\s?[>❯] ?(.*?)\s*[│|]\s*$/,
+    // Two prompt shapes: the older bordered box "│ > … │", and the newer "❯"
+    // line between horizontal rules. The live "❯" prompt is followed by a
+    // no-break space; submitted lines in the scrollback use a plain space.
+    idle: /^\s*(?:[│|]\s?[>❯]|❯\u00a0)/m,
+    pending: /^\s*(?:[│|]\s?[>❯] ?|❯\u00a0)(.*?)\s*[│|]?\s*$/,
+    placeholder: /^Try ".*"$/,
     signature: /Claude Code/,
     submitKey: "Enter",
   },

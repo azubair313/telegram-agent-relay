@@ -89,6 +89,25 @@ describe("tmux session with a profile", () => {
     expect(pane.calls.find((c) => c.includes("-l"))).toEqual(["send-keys", "-t", "work:0", "-l", "--", "[telegram] hello"]);
   });
 
+  test("send: the ruled Claude Code prompt is confirmed once the text moves to the scrollback", async () => {
+    const rule = "─".repeat(40);
+    const ruled = (history: string, prompt: string) => `${history}${rule}\n❯\u00a0${prompt}\n${rule}\n  ⏵⏵ auto mode on\n`;
+    const pane = new FakePane(ruled("", 'Try "create a util logging.py that…"'));
+    const s = session(pane, { profile: "claude-code" });
+    expect(await s.composer()).toBe("empty");
+    const originalRun = pane.run;
+    pane.run = async (args) => {
+      if (args[0] === "send-keys" && args.includes("-l")) pane.screen = ruled("", args[args.length - 1]);
+      return originalRun(args);
+    };
+    pane.onKey = (_k, p) => {
+      p.screen = ruled("❯ [telegram] hello\n", "");
+    };
+    expect(await session(pane, { profile: "claude-code" }).send("[telegram] hello")).toBe(true);
+    expect(pane.keys).toEqual(["Enter"]);
+    expect(await session(pane, { profile: "claude-code" }).composer()).toBe("empty");
+  });
+
   test("send: refuses to type over unsent text", async () => {
     const pane = new FakePane(CLAUDE_TYPED);
     expect(await session(pane, { profile: "claude-code" }).send("[telegram] hi")).toBe(false);

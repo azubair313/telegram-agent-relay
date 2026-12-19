@@ -19,6 +19,31 @@ const CLAUDE_BUSY = [
   "╰──────────────────────────────╯",
 ].join("\n");
 
+// Captured from Claude Code 2.1.353 with `tmux capture-pane -p -J`. The live
+// prompt is "❯" plus a no-break space; submitted lines in the scrollback use a
+// plain space.
+const RULE = "─".repeat(100);
+const NBSP = "\u00a0";
+const claudeRuled = (prompt: string, footer = "  ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent") =>
+  [
+    "❯ reply with just the word ok",
+    "● ok",
+    "✻ Brewed for 1s · done 5:00 AM",
+    RULE,
+    `❯${NBSP}${prompt}`,
+    RULE,
+    footer,
+    "",
+  ].join("\n");
+
+const CLAUDE_RULED_IDLE = claudeRuled("                                                ");
+const CLAUDE_RULED_PLACEHOLDER = claudeRuled('Try "create a util logging.py that…"');
+const CLAUDE_RULED_TYPED = claudeRuled("fix the build                                   ");
+const CLAUDE_RULED_BUSY = claudeRuled(
+  "",
+  "  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← 1 agent",
+).replace("● ok", "● ok\n❯ run the shell command: sleep 6\n✢ Leavening… (3s · ↓ 82 tokens)");
+
 describe("profile detection", () => {
   test("the process name picks the profile", () => {
     expect(detectProfile("claude", "")?.name).toBe("claude-code");
@@ -62,6 +87,31 @@ describe("screen classification", () => {
   test("claude-code: esc to interrupt marks busy", () => {
     const st = classifyScreen(PROFILES["claude-code"], CLAUDE_BUSY);
     expect(st.busy).toBe(true);
+  });
+
+  test("claude-code: empty ruled prompt is idle, and submitted scrollback lines are not pending", () => {
+    expect(classifyScreen(PROFILES["claude-code"], CLAUDE_RULED_IDLE)).toEqual({ busy: false, idle: true, pending: false });
+  });
+
+  test("claude-code: a placeholder suggestion in the ruled prompt is empty, not pending", () => {
+    expect(classifyScreen(PROFILES["claude-code"], CLAUDE_RULED_PLACEHOLDER)).toEqual({
+      busy: false,
+      idle: true,
+      pending: false,
+    });
+  });
+
+  test("claude-code: text in the ruled prompt is pending", () => {
+    expect(classifyScreen(PROFILES["claude-code"], CLAUDE_RULED_TYPED)).toEqual({ busy: false, idle: true, pending: true });
+  });
+
+  test("claude-code: esc to interrupt marks the ruled prompt busy", () => {
+    expect(classifyScreen(PROFILES["claude-code"], CLAUDE_RULED_BUSY)).toEqual({ busy: true, idle: true, pending: false });
+  });
+
+  test("claude-code: scrollback alone, with no live prompt, is not idle", () => {
+    const st = classifyScreen(PROFILES["claude-code"], "❯ reply with just the word ok\n● ok\n");
+    expect(st).toEqual({ busy: false, idle: false, pending: false });
   });
 
   test("codex: placeholder text is not unsent input", () => {
