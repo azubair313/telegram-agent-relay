@@ -301,6 +301,22 @@ describe("install.sh: existing install", () => {
     }
   });
 
+  test("--setup with a blank TG_ACCESS_FILE reads the default allowlist, so pairing stays off", async () => {
+    setupShims({ uname: "Linux" });
+    const files = writeExisting();
+    writeFileSync(files.relayEnv, `${readFileSync(files.relayEnv, "utf8")}TG_ACCESS_FILE=\n`);
+    writeFileSync(`${calls}.active`, "");
+    const tg = fakeTelegram();
+    try {
+      const r = await runInstall(["--setup"], ["", "", ""], env(tg.url));
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("pairing: off; the allowlist already admits 1 user(s)");
+      expect(tg.sent.map((s) => s.chat_id)).toEqual([USER]);
+    } finally {
+      tg.stop();
+    }
+  });
+
   test("--setup fills in empty TG_TARGET and TG_BACKEND lines that hide the old keys", async () => {
     setupShims({ uname: "Linux" });
     const files = writeExisting();
@@ -594,11 +610,13 @@ describe("install.sh on other platforms", () => {
     expect(existsSync(`${calls}.loaded`)).toBe(true);
   });
 
-  test("macOS: plain install writes the agent but does not load it", async () => {
+  test("macOS: plain install writes the config but no agent that launchd would start at login", async () => {
     setupShims({ uname: "Darwin" });
     const r = await runInstall([], [], env());
     expect(r.code).toBe(0);
-    expect(existsSync(join(home, "Library", "LaunchAgents", "dev.telegram-relay.plist"))).toBe(true);
+    expect(existsSync(join(home, ".config", "telegram-relay", "relay.env"))).toBe(true);
+    expect(existsSync(join(home, "Library", "LaunchAgents"))).toBe(false);
+    expect(r.out).toContain("./install.sh --now");
     expect(readFileSync(calls, "utf8")).toBe("");
   });
 

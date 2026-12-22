@@ -158,7 +158,8 @@ ask your agent to follow the guide in [`skills/setup/SKILL.md`](skills/setup/SKI
 
 5. **Install the config and service** with `./install.sh`. It writes
    `~/.config/telegram-relay/relay.env` from `relay.env.example` (it never overwrites an existing
-   one) and installs the service, but does not start it. It never writes your bot token.
+   one). On Linux it also installs the service, but does not start it; on macOS, step 9 installs it.
+   It never writes your bot token.
 6. **Write the config.** Edit `~/.config/telegram-relay/relay.env`.
    Set `TG_TARGET` to your agent's pane. Find it with `tmux list-panes -a`; it looks like `work:0`.
    Leave `TG_PROFILE=auto` unless detection fails. See [Configuration](#configuration).
@@ -390,8 +391,9 @@ tail -n 50 ~/Library/Logs/telegram-relay.log     # macOS
   Logs: `journalctl --user -u telegram-relay -f`. Stop: `systemctl --user stop telegram-relay`.
 - **macOS:** `./install.sh --now` writes a launchd agent to
   `~/Library/LaunchAgents/dev.telegram-relay.plist` and loads it. It starts at login and restarts
-  the relay if it exits. Logs: `~/Library/Logs/telegram-relay.log`. Plain `./install.sh` writes the
-  agent without loading it. This path is tested with a stand-in for `launchctl`, not on a Mac.
+  the relay if it exits. Logs: `~/Library/Logs/telegram-relay.log`. Plain `./install.sh` does not
+  write the agent, because macOS would then start it at the next login. This path is tested with a
+  stand-in for `launchctl`, not on a Mac.
 - **Foreground, for a first look:** from the checkout,
 
   ```sh

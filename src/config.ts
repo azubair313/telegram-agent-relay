@@ -103,7 +103,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const stateDir = env.TG_STATE_DIR || join(home, ".local", "state", "telegram-relay");
   return {
     token,
-    accessFile: env.TG_ACCESS_FILE ?? join(channelDir, "access.json"),
+    accessFile: env.TG_ACCESS_FILE || join(channelDir, "access.json"),
     firstmate,
     fmHome,
     target: env.TG_TARGET ?? legacyTarget,
@@ -112,7 +112,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     stableMs: env.TG_SCREEN_STABLE_MS?.trim() ? Number(env.TG_SCREEN_STABLE_MS) : 1500,
     stateDir,
     filesDir: join(stateDir, "files"),
-    pluginPidFile: env.TG_PLUGIN_PID_FILE ?? join(channelDir, "bot.pid"),
+    pluginPidFile: env.TG_PLUGIN_PID_FILE || join(channelDir, "bot.pid"),
     sessionHelper: join(import.meta.dir, "..", "bin", "tg-session.sh"),
   };
 }

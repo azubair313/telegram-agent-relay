@@ -28,6 +28,14 @@ describe("config keys", () => {
     expect(() => requireSessionTarget(cfg)).toThrow(/TG_TARGET is not set/);
   });
 
+  test("a blank file or directory setting means its default path", () => {
+    const cfg = loadConfig({ ...base(), TG_STATE_DIR: "", TG_ACCESS_FILE: "", TG_PLUGIN_PID_FILE: "" });
+    const channel = join(dir, ".claude", "channels", "telegram");
+    expect(cfg.stateDir).toBe(join(dir, ".local", "state", "telegram-relay"));
+    expect(cfg.accessFile).toBe(join(channel, "access.json"));
+    expect(cfg.pluginPidFile).toBe(join(channel, "bot.pid"));
+  });
+
   test("TG_* keys set the session", () => {
     const cfg = loadConfig({ ...base(), TG_TARGET: "work:0", TG_PROFILE: "codex", TG_SCREEN_STABLE_MS: "2000" });
     expect(cfg.target).toBe("work:0");

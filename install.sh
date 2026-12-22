@@ -2,7 +2,8 @@
 # install.sh - install the Telegram relay for the current user. User space only: no sudo.
 #
 #   ./install.sh              install the service and the config template; do not start it
-#   ./install.sh --now        also start the service now
+#                             (macOS: only the config template; --now installs the service)
+#   ./install.sh --now        install the service and start it now
 #   ./install.sh --setup      guided setup: bot token, agent pane, pairing, start, test message
 #
 # Linux with systemd --user: the unit goes to ~/.config/systemd/user/.
@@ -35,7 +36,7 @@ case "${1:-}" in
   "") ;;
   --now) MODE=now ;;
   --setup) MODE=setup ;;
-  -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) die "unknown argument: $1" ;;
 esac
 [ "$#" -le 1 ] || die "give one option at most"
@@ -244,19 +245,20 @@ if [ "$MODE" != setup ]; then
     print_run_yourself
     exit 0
   fi
-  install_service
   if [ "$MODE" = now ]; then
+    install_service
     start_service
     case "$SERVICE_KIND" in
       systemd) echo "service: enabled and started. Check it with: systemctl --user status $UNIT" ;;
       launchd) echo "service: loaded and started. Logs: $LOG_FILE_MAC" ;;
     esac
+  elif [ "$SERVICE_KIND" = launchd ]; then
+    echo "service: nothing installed or started, because macOS would start an installed agent at login. After editing relay.env, run:"
+    echo "  ./install.sh --now"
   else
+    install_service
     echo "service: not started. After editing relay.env, run:"
-    case "$SERVICE_KIND" in
-      systemd) echo "  systemctl --user enable --now $UNIT" ;;
-      launchd) echo "  ./install.sh --now" ;;
-    esac
+    echo "  systemctl --user enable --now $UNIT"
   fi
   exit 0
 fi
