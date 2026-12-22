@@ -72,11 +72,6 @@ export interface TelegramApi {
   downloadFileByFileId(fileId: string): Promise<Uint8Array>;
 }
 
-/** Bot API base URL for tg-reply and the setup helpers. TG_API_BASE overrides it, so tests can point at a local fake server. The relay service always uses Telegram. */
-export function telegramApiBase(env: NodeJS.ProcessEnv = process.env): string {
-  return env.TG_API_BASE?.trim() || "https://api.telegram.org";
-}
-
 export class BotApi implements TelegramApi {
   constructor(
     private readonly token: string,

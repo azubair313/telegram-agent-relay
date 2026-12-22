@@ -3,6 +3,8 @@
 //   bun run src/setup.ts check-token   check the token with Telegram and print the bot's @username. The
 //                                      token comes from TG_SETUP_TOKEN, else from the token file.
 //   bun run src/setup.ts allowed       print how many users the allowlist admits
+//   bun run src/setup.ts agent-commands
+//                                      print the process names of the known agents, one per line
 //   bun run src/setup.ts pair          pair the first user by a code (only while the allowlist is empty)
 //
 // Exit codes for pair: 0 paired, 1 error, 2 expired or too many wrong codes, 3 skipped because
@@ -22,8 +24,9 @@ import {
   writePairedUser,
   type PairingEnd,
 } from "./pairing.ts";
+import { PROFILES } from "./profiles.ts";
 import { pluginPollerAlive, processAlive, StateStore } from "./state.ts";
-import { BotApi, TelegramError, telegramApiBase, type TelegramApi } from "./telegram.ts";
+import { BotApi, TelegramError, type TelegramApi } from "./telegram.ts";
 
 const ERROR_BACKOFF_MS = 5_000;
 
@@ -105,7 +108,7 @@ async function checkToken(): Promise<number> {
     return 1;
   }
   try {
-    const me = await new BotApi(token, telegramApiBase()).getMe();
+    const me = await new BotApi(token).getMe();
     console.log(me.username ? `@${me.username}` : `bot ${me.id}`);
     return 0;
   } catch (err) {
@@ -133,7 +136,7 @@ async function pair(): Promise<number> {
     return 1;
   }
 
-  const api = new BotApi(cfg.token, telegramApiBase());
+  const api = new BotApi(cfg.token);
   let botName = "your bot";
   try {
     const me = await api.getMe();
@@ -187,10 +190,13 @@ async function main(argv: string[]): Promise<number> {
     case "allowed":
       console.log(String(readAllowlist(loadConfig().accessFile).size));
       return 0;
+    case "agent-commands":
+      console.log(Object.values(PROFILES).flatMap((p) => p.commands).join("\n"));
+      return 0;
     case "pair":
       return pair();
     default:
-      console.error("usage: bun run src/setup.ts check-token|allowed|pair  (run by ./install.sh --setup)");
+      console.error("usage: bun run src/setup.ts check-token|allowed|agent-commands|pair  (run by ./install.sh --setup)");
       return 1;
   }
 }

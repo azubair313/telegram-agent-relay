@@ -11,7 +11,7 @@ import { readAllowlist } from "./allowlist.ts";
 import { loadConfig, redact } from "./config.ts";
 import { splitMessage } from "./split.ts";
 import { type Pending, StateStore } from "./state.ts";
-import { BotApi, telegramApiBase, type TelegramApi } from "./telegram.ts";
+import { BotApi, type TelegramApi } from "./telegram.ts";
 
 /**
  * The chat to answer: the pending chat if one is waiting, else the only
@@ -50,7 +50,7 @@ async function main(argv: string[]): Promise<number> {
   const cfg = loadConfig();
   const text = args.length > 0 ? args.join(" ") : await new Response(Bun.stdin.stream()).text();
   try {
-    const api = new BotApi(cfg.token, telegramApiBase());
+    const api = new BotApi(cfg.token);
     const count = await sendReply(text, {
       api,
       state: new StateStore(cfg.stateDir),

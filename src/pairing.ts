@@ -21,9 +21,9 @@ export const PAIRING_MAX_ATTEMPTS = 5;
 export const PAIRING_CODE_DIGITS = 6;
 
 /** A random code of PAIRING_CODE_DIGITS digits, from a cryptographic source. */
-export function newPairingCode(digits = PAIRING_CODE_DIGITS): string {
+export function newPairingCode(): string {
   let code = "";
-  for (let i = 0; i < digits; i++) code += String(randomInt(0, 10));
+  for (let i = 0; i < PAIRING_CODE_DIGITS; i++) code += String(randomInt(0, 10));
   return code;
 }
 
@@ -39,7 +39,7 @@ export type PairingOutcome =
   | { kind: "paired"; userId: number; chatId: number }
   /** A private-chat text that is not the code. attemptsLeft is 0 when pairing just ended. */
   | { kind: "wrong"; chatId: number; attemptsLeft: number }
-  /** Not a pairing attempt: a group chat, a bot, no text, or sent before pairing began. */
+  /** Not a pairing attempt: a group chat, a bot, no text, /start, or sent before pairing began. */
   | { kind: "ignored"; reason: string }
   /** Pairing is over: paired already, expired, or too many wrong attempts. */
   | { kind: "closed"; reason: PairingEnd };
@@ -48,10 +48,8 @@ export type PairingEnd = "paired" | "expired" | "locked";
 
 export interface PairingOptions {
   code: string;
-  /** Epoch ms when pairing began; messages dated earlier are ignored. */
+  /** Epoch ms when pairing began; an earlier message is not counted as a wrong code. */
   startedAt: number;
-  ttlMs?: number;
-  maxAttempts?: number;
 }
 
 /** The state of one pairing: one code, one success at most. Pure; the caller does the I/O. */
@@ -59,15 +57,14 @@ export class Pairing {
   private readonly code: string;
   readonly startedAt: number;
   readonly expiresAt: number;
-  private attemptsLeft: number;
+  private attemptsLeft = PAIRING_MAX_ATTEMPTS;
   private ended: PairingEnd | null = null;
 
   constructor(opts: PairingOptions) {
     if (!/^\d{6,}$/.test(opts.code)) throw new Error("a pairing code must be at least 6 digits");
     this.code = opts.code;
     this.startedAt = opts.startedAt;
-    this.expiresAt = opts.startedAt + (opts.ttlMs ?? PAIRING_TTL_MS);
-    this.attemptsLeft = opts.maxAttempts ?? PAIRING_MAX_ATTEMPTS;
+    this.expiresAt = opts.startedAt + PAIRING_TTL_MS;
   }
 
   /** Null while pairing is open, else why it ended. Checks expiry against now. */
@@ -89,15 +86,16 @@ export class Pairing {
     if (!Number.isSafeInteger(from.id) || from.id <= 0 || msg.chat.id !== from.id) {
       return { kind: "ignored", reason: "not a private chat" };
     }
-    if (typeof msg.date === "number" && msg.date * 1000 < this.startedAt - 1000) {
-      return { kind: "ignored", reason: "sent before pairing began" };
-    }
     if (typeof msg.text !== "string") return { kind: "ignored", reason: "no text" };
 
     const given = msg.text.replace(/\s+/g, "");
     if (codesMatch(given, this.code)) {
       this.ended = "paired";
       return { kind: "paired", userId: from.id, chatId: msg.chat.id };
+    }
+    if (/^\/start(\s|$)/.test(msg.text)) return { kind: "ignored", reason: "start command" };
+    if (typeof msg.date === "number" && msg.date * 1000 < this.startedAt - 1000 && !/^\d+$/.test(given)) {
+      return { kind: "ignored", reason: "sent before pairing began" };
     }
     this.attemptsLeft -= 1;
     if (this.attemptsLeft <= 0) {

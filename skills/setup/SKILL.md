@@ -15,7 +15,8 @@ in a tmux pane, and then run this in their own terminal, from the checkout:
 ./install.sh --setup
 ```
 
-It asks for the token without showing it, lets them pick the agent's tmux pane, pairs their
+It asks for the token without showing it, asks which tmux pane runs the agent (not the pane the
+setup runs in), pairs their
 Telegram account with a one-time code sent to the bot (only while the allowlist is empty), links
 `tg-reply` into `~/.local/bin`, starts the service (systemd on Linux, launchd on macOS), sends a
 "Relay connected" test message, and offers to add the reply rule to the agent's `CLAUDE.md` or

@@ -21,6 +21,7 @@ import type { TgUpdate } from "../src/telegram.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const TOKEN = "123456789:AAFakeTokenForTestsOnly_abcdefghijk";
+const OTHER_TOKEN = "987654321:AAOtherFakeTokenForTests_abcdefghij";
 const USER = 5150;
 
 let home: string;
@@ -41,7 +42,7 @@ function fakeTelegram(): FakeTelegram {
     async fetch(req) {
       const url = new URL(req.url);
       const [, botPart, method] = url.pathname.split("/");
-      if (botPart !== `bot${TOKEN}`) return Response.json({ ok: false, error_code: 401, description: "Unauthorized" });
+      if (!botPart?.startsWith("bot123456789:") && botPart !== `bot${OTHER_TOKEN}`) return Response.json({ ok: false, error_code: 401, description: "Unauthorized" });
       const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
       if (method === "getMe") return Response.json({ ok: true, result: { id: 1, username: "test_relay_bot" } });
       if (method === "sendMessage") {
@@ -69,12 +70,34 @@ function shim(name: string, body: string): void {
   chmodSync(p, 0o755);
 }
 
-function setupShims(opts: { uname?: string } = {}): void {
+/** Panes: work:0 (%0) and firstmate:0 (%5) run in ~/agent; work:1 (%1), the setup's own, in ~/shell. Session 7 exists too. */
+function setupShims(opts: { uname?: string; panes?: string[] } = {}): void {
   shim("systemctl", `echo "systemctl $*" >> "${calls}"\ncase "$*" in *is-active*) [ -e "${calls}.active" ]; exit $? ;; *restart*|*--now*) touch "${calls}.active" ;; *stop*) rm -f "${calls}.active" ;; esac\nexit 0`);
-  shim("launchctl", `echo "launchctl $*" >> "${calls}"\ncase "$1" in print) echo "state = running" ;; esac\nexit 0`);
+  // Like launchd, bootout returns before the agent is gone, and bootstrap fails until it is.
+  shim(
+    "launchctl",
+    `echo "launchctl $*" >> "${calls}"
+L="${calls}.loaded"; G="${calls}.going"
+case "$1" in
+  bootout) [ -e "$L" ] || exit 3; rm "$L"; echo x > "$G" ;;
+  bootstrap) [ ! -e "$G" ] || { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }; touch "$L" ;;
+  print) if [ -e "$G" ]; then rm "$G"; echo "state = running"; elif [ -e "$L" ]; then echo "state = running"; else exit 113; fi ;;
+esac`,
+  );
+  const panes = opts.panes ?? ["work:0.0  claude", "work:1.0  bash"];
   shim(
     "tmux",
-    `case "$1" in\n  list-panes) printf 'work:0.0  claude\\nwork:1.0  bash\\n' ;;\n  display-message) case "$*" in *pane_current_path*) echo "${home}/agent" ;; *) echo "work:1.0" ;; esac ;;\nesac`,
+    `case "$1" in
+  list-panes) printf '%s\\n' ${panes.map((p) => `'${p}'`).join(" ")} ;;
+  has-session) [ "$3" = "=7" ] ;;
+  capture-pane) case "$4" in work:[012]*|firstmate:0|7:|%*) ;; *) exit 1 ;; esac ;;
+  display-message)
+    case "$5" in
+      *pane_current_path*) if [ "$4" = "%1" ]; then echo "${home}/shell"; else echo "${home}/agent"; fi ;;
+      *pane_id*) case "$4" in work:0*) echo %0 ;; work:2*) echo %2 ;; firstmate:0) echo %5 ;; 7:) echo %7 ;; *) echo %1 ;; esac ;;
+      *) echo "work:1.0" ;;
+    esac ;;
+esac`,
   );
   if (opts.uname) shim("uname", `echo "${opts.uname}"`);
 }
@@ -90,11 +113,18 @@ afterEach(() => {
   rmSync(shims, { recursive: true, force: true });
 });
 
-function env(api: string, extra: Record<string, string> = {}): Record<string, string> {
+/** The environment for a run. With a fake Telegram url, bun is wrapped so the scripts' Bot API requests go there. */
+function env(api?: string, extra: Record<string, string> = {}): Record<string, string> {
+  if (api) {
+    const preload = join(import.meta.dir, "fixtures", "fake-telegram-preload.ts");
+    shim(
+      "bun",
+      `[ "$1" = run ] || exec "${process.execPath}" "$@"\nshift\nFAKE_TELEGRAM_URL="${api}" exec "${process.execPath}" run --preload "${preload}" "$@"`,
+    );
+  }
   return {
     HOME: home,
     PATH: `${shims}:${dirname(process.execPath)}:/usr/bin:/bin`,
-    TG_API_BASE: api,
     TMUX_PANE: "%1",
     ...extra,
   };
@@ -151,7 +181,7 @@ describe("install.sh: existing install", () => {
     setupShims({ uname: "Linux" });
     const files = writeExisting();
     const before = snapshot(Object.values(files));
-    const r = await runInstall([], [], env("http://127.0.0.1:9"));
+    const r = await runInstall([], [], env());
     expect(r.code).toBe(0);
     expect(snapshot(Object.values(files))).toEqual(before);
     expect(r.out).toContain("already exists; left as it is");
@@ -173,6 +203,7 @@ describe("install.sh: existing install", () => {
       expect(r.code).toBe(0);
       expect(snapshot(Object.values(files))).toEqual(before);
       expect(r.out).toContain("TG_TARGET stays firstmate:0");
+      expect(r.out).not.toContain("VOICE_BACKEND");
       expect(r.out).toContain("pairing: off; the allowlist already admits 1 user(s)");
       expect(r.out).not.toContain("Pairing code");
       const log = readFileSync(calls, "utf8");
@@ -184,6 +215,39 @@ describe("install.sh: existing install", () => {
       tg.stop();
     }
   });
+
+  test("plain install fails when systemd cannot be reached", async () => {
+    setupShims({ uname: "Linux" });
+    shim("systemctl", `echo "Failed to connect to bus" >&2; exit 1`);
+    const r = await runInstall([], [], env());
+    expect(r.code).toBe(1);
+    expect(r.out).not.toContain("service: installed");
+  });
+
+  for (const [name, token, kept] of [
+    ["a different bot", OTHER_TOKEN, false],
+    ["the same bot", `${TOKEN.split(":")[0]}:AANewSecretForTheSameBot_abcdefgh`, true],
+  ] as const) {
+    test(`--setup with a new token for ${name} ${kept ? "keeps" : "clears"} the saved offset`, async () => {
+      setupShims({ uname: "Linux" });
+      const files = writeExisting();
+      const state = join(home, "relay-state");
+      mkdirSync(state);
+      writeFileSync(join(state, "offset.txt"), "900000001\n");
+      writeFileSync(files.relayEnv, `${readFileSync(files.relayEnv, "utf8")}TG_STATE_DIR=${state}\n`);
+      writeFileSync(`${calls}.active`, "");
+      const tg = fakeTelegram();
+      try {
+        const r = await runInstall(["--setup"], ["n", token, "", ""], env(tg.url));
+        expect(r.code).toBe(0);
+        expect(readFileSync(files.envFile, "utf8")).toBe(`TELEGRAM_BOT_TOKEN=${token}\n`);
+        expect(existsSync(join(state, "offset.txt"))).toBe(kept);
+        expect(readFileSync(calls, "utf8").includes("systemctl --user stop")).toBe(!kept);
+      } finally {
+        tg.stop();
+      }
+    });
+  }
 
   test("--setup asks before changing an existing target, and no means no", async () => {
     setupShims({ uname: "Linux" });
@@ -199,6 +263,20 @@ describe("install.sh: existing install", () => {
       tg.stop();
     }
   });
+});
+
+test("--setup changes the TG_TARGET line in effect when relay.env has two", async () => {
+  setupShims({ uname: "Linux" });
+  const files = writeExisting();
+  writeFileSync(files.relayEnv, "TG_TARGET=\nTG_PROFILE=auto\nTG_TARGET=firstmate:0\n");
+  const tg = fakeTelegram();
+  try {
+    const r = await runInstall(["--setup"], ["y", "1", "y", "-"], env(tg.url));
+    expect(r.code).toBe(0);
+    expect(readFileSync(files.relayEnv, "utf8")).toBe("TG_TARGET=\nTG_PROFILE=auto\nTG_TARGET=work:0.0\n");
+  } finally {
+    tg.stop();
+  }
 });
 
 test("--setup changes an existing target only after a yes, keeping every other line", async () => {
@@ -289,12 +367,89 @@ describe("install.sh --setup: new install", () => {
     }
   });
 
+  async function pairedSetup(input: string[], panes?: string[]) {
+    setupShims({ uname: "Linux", panes });
+    const files = writeExisting();
+    writeFileSync(files.relayEnv, "TG_TARGET=\nVOICE_BACKEND=none\n");
+    for (const d of ["agent", "shell"]) {
+      mkdirSync(join(home, d));
+      writeFileSync(join(home, d, "CLAUDE.md"), `# ${d}\n`);
+    }
+    const tg = fakeTelegram();
+    try {
+      const r = await runInstall(["--setup"], input, env(tg.url));
+      return { ...r, sent: tg.sent, relayEnv: readFileSync(files.relayEnv, "utf8") };
+    } finally {
+      tg.stop();
+    }
+  }
+
+  test("Enter takes the only pane that runs a known agent", async () => {
+    const r = await pairedSetup(["", "", "-"]);
+    expect(r.code).toBe(0);
+    expect(r.relayEnv).toContain("TG_TARGET=work:0.0\n");
+    expect(r.out).toContain("work:1.0  bash  (this pane - setup shell)");
+    expect(r.err).toContain(`skip [${home}/agent/CLAUDE.md]`);
+    expect(r.out).toContain("VOICE_BACKEND is none");
+  });
+
+  test("Enter takes nothing when no pane, or more than one, runs a known agent", async () => {
+    for (const panes of [["work:0.0  vim", "work:1.0  bash"], ["work:0.0  claude", "work:1.0  bash", "work:2.0  codex"]]) {
+      const r = await pairedSetup(["", ""], panes);
+      expect(r.code).toBe(1);
+      expect(r.relayEnv).toContain("TG_TARGET=\n");
+      rmSync(join(home, "agent"), { recursive: true });
+      rmSync(join(home, "shell"), { recursive: true });
+    }
+  });
+
+  test("the setup's own pane needs an explicit yes, however it is named", async () => {
+    const r = await pairedSetup(["", "2", "", "work:1", "n", "%1", "y", "-"]);
+    expect(r.code).toBe(0);
+    expect(r.err.split("is the pane this setup runs in").length - 1).toBe(3);
+    expect(r.relayEnv).toContain("TG_TARGET=%1\n");
+    expect(r.err).toContain(`skip [${home}/shell/CLAUDE.md]`);
+  });
+
+  test("an unknown number is asked again, and a missing pane needs an explicit yes", async () => {
+    const r = await pairedSetup(["", "4", "08", "wrok:0", "n", "wrok:0", "y", ""]);
+    expect(r.code).toBe(0);
+    expect(r.err).toContain("4 is not a number in the list");
+    expect(r.err).toContain("08 is not a number in the list");
+    expect(r.err).toContain("tmux has no pane wrok:0 now");
+    expect(r.relayEnv).toContain("TG_TARGET=wrok:0\n");
+    expect(r.err).toContain("or press Enter to skip");
+  });
+
+  test("a number that names a tmux session is saved as that session", async () => {
+    const r = await pairedSetup(["", "7", "-"]);
+    expect(r.code).toBe(0);
+    expect(r.relayEnv).toContain("TG_TARGET=7:\n");
+  });
+
+  test("a service that cannot start is reported, and the setup still reaches the reply rule", async () => {
+    setupShims({ uname: "Linux" });
+    writeExisting();
+    shim("systemctl", `case "$*" in *restart*|*is-active*) exit 1 ;; esac`);
+    const tg = fakeTelegram();
+    try {
+      const r = await runInstall(["--setup"], ["", "", ""], env(tg.url));
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("service: did not start");
+      expect(r.out).toContain("logs: journalctl");
+      expect(r.out).toContain("rule: skipped");
+      expect(tg.sent).toEqual([]);
+    } finally {
+      tg.stop();
+    }
+  });
+
   test("refuses while the Claude Code Telegram plugin poller runs", async () => {
     setupShims({ uname: "Linux" });
     const channel = join(home, ".claude", "channels", "telegram");
     mkdirSync(channel, { recursive: true });
     writeFileSync(join(channel, "bot.pid"), `${process.pid}\n`);
-    const r = await runInstall(["--setup"], [], env("http://127.0.0.1:9"));
+    const r = await runInstall(["--setup"], [], env());
     expect(r.code).toBe(1);
     expect(r.err).toContain("Claude Code Telegram plugin poller is running");
     expect(existsSync(join(channel, ".env"))).toBe(false);
@@ -324,9 +479,9 @@ describe("tg-reply on PATH", () => {
 });
 
 describe("install.sh on other platforms", () => {
-  test("macOS: --now writes the launchd agent and loads it; --uninstall removes it", async () => {
+  test("macOS: --now writes the launchd agent and loads it, and again while it is loaded", async () => {
     setupShims({ uname: "Darwin" });
-    const r = await runInstall(["--now"], [], env("http://127.0.0.1:9"));
+    const r = await runInstall(["--now"], [], env());
     expect(r.code).toBe(0);
     const plist = join(home, "Library", "LaunchAgents", "dev.telegram-relay.plist");
     const text = readFileSync(plist, "utf8");
@@ -338,38 +493,24 @@ describe("install.sh on other platforms", () => {
     expect(log).toMatch(/launchctl bootstrap gui\/\d+ .*dev\.telegram-relay\.plist/);
     expect(log).not.toContain("systemctl");
 
-    const u = await runInstall(["--uninstall"], [], env("http://127.0.0.1:9"));
-    expect(u.code).toBe(0);
-    expect(existsSync(plist)).toBe(false);
-    expect(readFileSync(calls, "utf8")).toMatch(/launchctl bootout gui\/\d+\/dev\.telegram-relay/);
+    const again = await runInstall(["--now"], [], env());
+    expect(again.err).toBe("");
+    expect(again.code).toBe(0);
+    expect(existsSync(`${calls}.loaded`)).toBe(true);
   });
 
   test("macOS: plain install writes the agent but does not load it", async () => {
     setupShims({ uname: "Darwin" });
-    const r = await runInstall([], [], env("http://127.0.0.1:9"));
+    const r = await runInstall([], [], env());
     expect(r.code).toBe(0);
     expect(existsSync(join(home, "Library", "LaunchAgents", "dev.telegram-relay.plist"))).toBe(true);
     expect(readFileSync(calls, "utf8")).toBe("");
   });
 
-  test("Linux: --uninstall disables and removes the unit, and keeps the config", async () => {
-    setupShims({ uname: "Linux" });
-    const files = writeExisting();
-    const before = snapshot(Object.values(files));
-    expect((await runInstall([], [], env("http://127.0.0.1:9"))).code).toBe(0);
-    const unit = join(home, ".config", "systemd", "user", "telegram-relay.service");
-    expect(existsSync(unit)).toBe(true);
-    const u = await runInstall(["--uninstall"], [], env("http://127.0.0.1:9"));
-    expect(u.code).toBe(0);
-    expect(existsSync(unit)).toBe(false);
-    expect(readFileSync(calls, "utf8")).toContain("systemctl --user disable --now telegram-relay.service");
-    expect(snapshot(Object.values(files))).toEqual(before);
-  });
-
   for (const name of ["MINGW64_NT-10.0-19045", "MSYS_NT-10.0", "CYGWIN_NT-10.0"]) {
     test(`native Windows (${name}) is refused with WSL2 steps`, async () => {
       setupShims({ uname: name });
-      const r = await runInstall(["--setup"], [], env("http://127.0.0.1:9"));
+      const r = await runInstall(["--setup"], [], env());
       expect(r.code).toBe(1);
       expect(r.err).toContain("native Windows is not supported");
       expect(r.err).toContain("wsl --install");

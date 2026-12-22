@@ -4,7 +4,6 @@
 #   ./install.sh              install the service and the config template; do not start it
 #   ./install.sh --now        also start the service now
 #   ./install.sh --setup      guided setup: bot token, agent pane, pairing, start, test message
-#   ./install.sh --uninstall  stop and remove the service; keeps relay.env, the token and the allowlist
 #
 # Linux with systemd --user: the unit goes to ~/.config/systemd/user/.
 # macOS: a launchd agent goes to ~/Library/LaunchAgents/.
@@ -36,8 +35,7 @@ case "${1:-}" in
   "") ;;
   --now) MODE=now ;;
   --setup) MODE=setup ;;
-  --uninstall) MODE=uninstall ;;
-  -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) die "unknown argument: $1" ;;
 esac
 [ "$#" -le 1 ] || die "give one option at most"
@@ -141,11 +139,22 @@ launchd_domain() {
   echo "gui/$(id -u)"
 }
 
-start_launchd_agent() {
+# Unload the agent and wait until it is gone.
+stop_launchd_agent() {
   # bootout fails when the agent is not loaded; that is fine.
   launchctl bootout "$(launchd_domain)/$LAUNCHD_LABEL" >/dev/null 2>&1 || true
-  launchctl bootstrap "$(launchd_domain)" "$PLIST"
+  for _ in $(seq 1 40); do
+    launchctl print "$(launchd_domain)/$LAUNCHD_LABEL" >/dev/null 2>&1 || return 0
+    sleep 0.5
+  done
+  echo "service: launchd did not unload $LAUNCHD_LABEL in time" >&2
+  return 1
+}
+
+start_launchd_agent() {
+  stop_launchd_agent || return 1
   launchctl enable "$(launchd_domain)/$LAUNCHD_LABEL" >/dev/null 2>&1 || true
+  launchctl bootstrap "$(launchd_domain)" "$PLIST"
 }
 
 # --- Service: common ---------------------------------------------------------
@@ -154,14 +163,13 @@ install_service() {
   case "$SERVICE_KIND" in
     systemd) install_systemd_unit ;;
     launchd) install_launchd_agent ;;
-    none) return 1 ;;
   esac
 }
 
 start_service() {
   case "$SERVICE_KIND" in
     systemd)
-      systemctl --user enable "$UNIT" >/dev/null 2>&1 || systemctl --user enable "$UNIT"
+      systemctl --user enable "$UNIT" >/dev/null 2>&1 || systemctl --user enable "$UNIT" || return 1
       systemctl --user restart "$UNIT"
       ;;
     launchd) start_launchd_agent ;;
@@ -171,14 +179,18 @@ start_service() {
 stop_service() {
   case "$SERVICE_KIND" in
     systemd) systemctl --user stop "$UNIT" ;;
-    launchd) launchctl bootout "$(launchd_domain)/$LAUNCHD_LABEL" >/dev/null 2>&1 || true ;;
+    launchd) stop_launchd_agent ;;
   esac
 }
 
 service_running() {
+  local info
   case "$SERVICE_KIND" in
     systemd) systemctl --user is-active --quiet "$UNIT" 2>/dev/null ;;
-    launchd) launchctl print "$(launchd_domain)/$LAUNCHD_LABEL" 2>/dev/null | grep -q 'state = running' ;;
+    launchd)
+      info="$(launchctl print "$(launchd_domain)/$LAUNCHD_LABEL" 2>/dev/null)" || return 1
+      [[ "$info" == *"state = running"* ]]
+      ;;
     *) return 1 ;;
   esac
 }
@@ -209,37 +221,17 @@ write_config_template() {
   fi
 }
 
-# --- Uninstall ---------------------------------------------------------------
-
-if [ "$MODE" = uninstall ]; then
-  case "$SERVICE_KIND" in
-    systemd)
-      systemctl --user disable --now "$UNIT" >/dev/null 2>&1 || true
-      rm -f "$UNIT_DIR/$UNIT"
-      systemctl --user daemon-reload
-      echo "service: stopped and removed $UNIT_DIR/$UNIT"
-      ;;
-    launchd)
-      launchctl bootout "$(launchd_domain)/$LAUNCHD_LABEL" >/dev/null 2>&1 || true
-      rm -f "$PLIST"
-      echo "service: stopped and removed $PLIST"
-      ;;
-    none) echo "service: no service manager here, nothing to remove" ;;
-  esac
-  echo "kept: $RELAY_ENV, the bot token and the allowlist in $CHANNEL_DIR"
-  exit 0
-fi
-
 find_bun
 
 # --- Plain install -----------------------------------------------------------
 
 if [ "$MODE" != setup ]; then
   write_config_template
-  if ! install_service; then
+  if [ "$SERVICE_KIND" = none ]; then
     print_run_yourself
     exit 0
   fi
+  install_service
   if [ "$MODE" = now ]; then
     start_service
     case "$SERVICE_KIND" in
@@ -270,7 +262,7 @@ ask() {
 yes_no() {
   local q="$1" def="$2" hint reply
   if [ "$def" = y ]; then hint="[Y/n]"; else hint="[y/N]"; fi
-  reply="$(ask "$q $hint ")"
+  reply="$(ask "$q $hint ")" || exit 1
   [ -n "$reply" ] || reply="$def"
   case "$reply" in y|Y|yes|YES|Yes) return 0 ;; *) return 1 ;; esac
 }
@@ -286,13 +278,15 @@ with_relay_env() {
   ( set -a; [ ! -f "$RELAY_ENV" ] || . "$RELAY_ENV"; set +a; "$@" )
 }
 
-# Set KEY=VALUE in relay.env: replace the first KEY= line, or append one. Keeps the file's mode.
+# Set KEY=VALUE in relay.env: replace the last KEY= line, which is the one in effect, or append one. Keeps the file's mode.
 relay_env_set() {
   local key="$1" value="$2" tmp
   tmp="$(mktemp "$CONFIG_DIR/.relay.env.XXXXXX")"
-  if grep -q "^${key}=" "$RELAY_ENV"; then
-    awk -v k="$key" -v v="$value" 'index($0, k "=") == 1 && !done { print k "=" v; done = 1; next } { print }' \
-      "$RELAY_ENV" > "$tmp"
+  if grep -q "^[[:blank:]]*${key}=" "$RELAY_ENV"; then
+    awk -v k="$key" -v v="$value" '
+      NR == FNR { if ($0 ~ "^[ \t]*" k "=") last = FNR; next }
+      FNR == last { print k "=" v; next }
+      { print }' "$RELAY_ENV" "$RELAY_ENV" > "$tmp"
   else
     cat "$RELAY_ENV" > "$tmp"
     [ ! -s "$tmp" ] || [ -z "$(tail -c1 "$tmp")" ] || printf '\n' >> "$tmp"
@@ -325,6 +319,30 @@ TOKEN_FILE="${TOKEN_FILE:-$CHANNEL_DIR/.env}"
 token_saved() {
   [ -f "$TOKEN_FILE" ] && grep -Eq '^[[:space:]]*TELEGRAM_BOT_TOKEN[[:space:]]*=[[:space:]]*[^[:space:]]' "$TOKEN_FILE"
 }
+# The bot id of the saved token: the digits before the colon. Empty when no token is saved.
+saved_bot_id() {
+  token_saved || return 0
+  awk -F= '/^[ \t]*TELEGRAM_BOT_TOKEN[ \t]*=/ && !done { v = $2; gsub(/[ \t"\047]/, "", v); sub(/:.*/, "", v); print v; done = 1 }' "$TOKEN_FILE"
+}
+
+# Stop the relay and remove its saved offset, which belongs to the old bot.
+forget_offset() {
+  local state_dir pid
+  state_dir="$(relay_env_get TG_STATE_DIR)"
+  state_dir="${state_dir:-$HOME/.local/state/telegram-relay}"
+  if service_running; then
+    stop_service
+    echo "service: stopped, because the bot changed; the setup starts it again"
+  fi
+  if [ -r "$state_dir/relay.pid" ]; then
+    pid="$(tr -dc '0-9' < "$state_dir/relay.pid")"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      die "the relay is running (pid $pid) with the old bot. Stop it, then run the setup again."
+    fi
+  fi
+  rm -f "$state_dir/offset.txt"
+}
+
 BOT_NAME=""
 if token_saved && yes_no "A bot token is already saved in $TOKEN_FILE. Keep it?" y; then
   BOT_NAME="$(TG_ENV_FILE="$TOKEN_FILE" with_relay_env "$BUN" run "$PROJECT_DIR/src/setup.ts" check-token </dev/null)" \
@@ -346,6 +364,9 @@ else
       break
     fi
   done
+  if [ "$(saved_bot_id)" != "${TOKEN%%:*}" ]; then
+    forget_offset
+  fi
   mkdir -p "$(dirname "$TOKEN_FILE")"
   chmod 700 "$(dirname "$TOKEN_FILE")" 2>/dev/null || true
   tmp="$(mktemp "$(dirname "$TOKEN_FILE")/.env.XXXXXX")"
@@ -361,8 +382,13 @@ fi
 # 3. The agent's tmux pane.
 CURRENT_TARGET="$(relay_env_get TG_TARGET)"
 [ -n "$CURRENT_TARGET" ] || CURRENT_TARGET="$(relay_env_get FM_SUPERVISOR_TARGET)"
+BACKEND="$(relay_env_get TG_BACKEND)"
+[ -n "$BACKEND" ] || BACKEND="$(relay_env_get FM_SUPERVISOR_BACKEND)"
+BACKEND="${BACKEND:-tmux}"
+AGENT_COMMANDS="$("$BUN" run "$PROJECT_DIR/src/setup.ts" agent-commands </dev/null)"
 HERE_PANE=""
 PANES=()
+AGENT_PANES=()
 if command -v tmux >/dev/null 2>&1; then
   if [ -n "${TMUX_PANE:-}" ]; then
     HERE_PANE="$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null || true)"
@@ -378,34 +404,72 @@ if [ "${#PANES[@]}" -gt 0 ]; then
   for line in "${PANES[@]}"; do
     i=$((i + 1))
     mark=""
-    [ "${line%%  *}" != "$HERE_PANE" ] || mark="  (this pane)"
+    if [ "${line%%  *}" = "$HERE_PANE" ]; then
+      mark="  (this pane - setup shell)"
+    elif grep -qxF -- "${line#*  }" <<<"$AGENT_COMMANDS"; then
+      AGENT_PANES+=("${line%%  *}")
+    fi
     echo "  $i) $line$mark"
   done
 else
   echo "No tmux panes found. Start your agent in tmux first (for example: tmux new -s work), or type the target."
 fi
-DEFAULT_TARGET="${CURRENT_TARGET:-$HERE_PANE}"
+DEFAULT_TARGET="$CURRENT_TARGET"
+if [ -z "$DEFAULT_TARGET" ] && [ "${#AGENT_PANES[@]}" -eq 1 ]; then
+  DEFAULT_TARGET="${AGENT_PANES[0]}"
+fi
+
+# Check a tmux target and set TARGET_PANE to its pane id. A target tmux cannot find, or the pane
+# this setup runs in, needs an explicit yes.
+target_ok() {
+  TARGET_PANE=""
+  [ "$BACKEND" = tmux ] || return 0
+  if tmux capture-pane -p -t "$1" >/dev/null 2>&1; then
+    TARGET_PANE="$(tmux display-message -p -t "$1" '#{pane_id}' 2>/dev/null || true)"
+  fi
+  if [ -z "$TARGET_PANE" ]; then
+    echo "warning: tmux has no pane $1 now, so the relay cannot reach it." >&2
+    yes_no "Use $1 anyway?" n
+  elif [ "$TARGET_PANE" = "${TMUX_PANE:-}" ]; then
+    echo "warning: $1 is the pane this setup runs in. Telegram messages would be typed into this shell and run as commands." >&2
+    yes_no "Use $1 anyway?" n
+  fi
+}
+
 while :; do
   if [ -n "$DEFAULT_TARGET" ]; then
     choice="$(ask "Agent pane: a number from the list, or a tmux target such as work:0 [$DEFAULT_TARGET]: ")"
   else
     choice="$(ask "Agent pane: a number from the list, or a tmux target such as work:0: ")"
   fi
-  [ -n "$choice" ] || choice="$DEFAULT_TARGET"
-  if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "${#PANES[@]}" ]; then
-    line="${PANES[$((choice - 1))]}"
-    choice="${line%%  *}"
+  if [ -z "$choice" ]; then
+    choice="$DEFAULT_TARGET"
+  elif [[ "$choice" =~ ^[0-9]+$ ]]; then
+    n=0
+    [ "${#choice}" -gt 4 ] || n=$((10#$choice))
+    if [ "$n" -ge 1 ] && [ "$n" -le "${#PANES[@]}" ]; then
+      line="${PANES[$((n - 1))]}"
+      choice="${line%%  *}"
+    elif [ "$BACKEND" = tmux ]; then
+      if ! tmux has-session -t "=$choice" 2>/dev/null; then
+        echo "$choice is not a number in the list, and there is no tmux session with that name." >&2
+        continue
+      fi
+      choice="$choice:"
+    fi
   fi
-  if [[ "$choice" =~ ^[A-Za-z0-9_.:%@+-]+$ ]]; then
-    break
+  if ! [[ "$choice" =~ ^[A-Za-z0-9_.:%@+-]+$ ]]; then
+    echo "Give a tmux target made of letters, digits and _ . : % @ + - (rename a session with spaces)." >&2
+    continue
   fi
-  echo "Give a tmux target made of letters, digits and _ . : % @ + - (rename a session with spaces)." >&2
+  if [ -n "$CURRENT_TARGET" ] && [ "$choice" != "$CURRENT_TARGET" ] \
+    && ! yes_no "relay.env already targets $CURRENT_TARGET. Change it to $choice?" n; then
+    choice="$CURRENT_TARGET"
+  fi
+  if target_ok "$choice"; then break; fi
 done
 TARGET="$choice"
 if [ "$TARGET" = "$CURRENT_TARGET" ]; then
-  echo "config: TG_TARGET stays $TARGET"
-elif [ -n "$CURRENT_TARGET" ] && ! yes_no "relay.env already targets $CURRENT_TARGET. Change it to $TARGET?" n; then
-  TARGET="$CURRENT_TARGET"
   echo "config: TG_TARGET stays $TARGET"
 else
   relay_env_set TG_TARGET "$TARGET"
@@ -457,20 +521,22 @@ fi
 # 6. Install and start the service.
 echo
 STARTED=0
-if install_service; then
-  start_service
-  for _ in 1 2 3 4 5; do
-    sleep 1
-    if service_running; then STARTED=1; break; fi
-  done
+if [ "$SERVICE_KIND" = none ]; then
+  print_run_yourself
+else
+  install_service
+  if start_service; then
+    for _ in 1 2 3 4 5; do
+      sleep 1
+      if service_running; then STARTED=1; break; fi
+    done
+  fi
   if [ "$STARTED" -eq 1 ]; then
     echo "service: running"
   else
     echo "service: did not start."
     print_logs_hint
   fi
-else
-  print_run_yourself
 fi
 
 # 7. Test message.
@@ -487,7 +553,10 @@ echo
 SNIPPET="$PROJECT_DIR/docs/agents-md-snippet.md"
 SNIPPET_MARK="$(head -n 1 "$SNIPPET")"
 SUGGEST=""
-PANE_DIR="$(tmux display-message -p -t "$TARGET" '#{pane_current_path}' 2>/dev/null || true)"
+PANE_DIR=""
+if [ -n "$TARGET_PANE" ]; then
+  PANE_DIR="$(tmux display-message -p -t "$TARGET_PANE" '#{pane_current_path}' 2>/dev/null || true)"
+fi
 if [ -n "$PANE_DIR" ]; then
   for name in CLAUDE.md AGENTS.md; do
     if [ -f "$PANE_DIR/$name" ]; then SUGGEST="$PANE_DIR/$name"; break; fi
@@ -519,8 +588,11 @@ else
 fi
 
 echo
-echo "Done. Two things are still up to you:"
+echo "Done. Still up to you:"
 echo "  - Turn on Telegram two-step verification: Settings, Privacy and Security, Two-Step Verification."
-echo "  - Voice notes are off. To turn them on, see README: Voice notes."
+VOICE="$(relay_env_get VOICE_BACKEND)"
+case "$VOICE" in
+  ""|none) echo "  - Optional: choose a voice notes backend (VOICE_BACKEND is ${VOICE:-not set}). See README: Voice notes." ;;
+esac
 echo "Send 'hello' to $BOT_NAME; it should appear in tmux pane $TARGET as '[telegram] hello'."
 print_logs_hint

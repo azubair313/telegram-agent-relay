@@ -72,8 +72,11 @@ It runs in user space, with no sudo, and it:
    token, so disable that plugin first.
 2. Asks for the bot token without showing it, checks it with Telegram, and saves it to
    `~/.claude/channels/telegram/.env` with mode 600. If a token is already saved, it offers to keep it.
-3. Lists your tmux panes, offers the one you are in, and saves your choice as `TG_TARGET` in
-   `~/.config/telegram-relay/relay.env`. It asks before it changes a value that is already set.
+   If you switch to a different bot, it stops the relay and clears the old bot's message position.
+3. Lists your tmux panes, asks which one runs your agent, and saves your choice as `TG_TARGET` in
+   `~/.config/telegram-relay/relay.env`. On a new install, a pane is the default only when it is the
+   one pane running a known agent. It asks you to confirm a pane that tmux cannot find, or the pane
+   the setup itself runs in, and before it changes a value that is already set.
 4. Links `tg-reply` into `~/.local/bin`, so the agent can run it by name. It warns you if
    `~/.local/bin` is not on your `PATH`, and it never replaces a different `tg-reply` already there.
 5. Pairs your Telegram account, if nobody is on the allowlist yet. It shows a 6-digit code; send
@@ -396,9 +399,8 @@ tail -n 50 ~/Library/Logs/telegram-relay.log     # macOS
   bun run src/main.ts
   ```
 
-Remove the service with `./install.sh --uninstall`. It keeps `relay.env`, the token and the
-allowlist. Nothing is removed from Telegram. Messages sent while the relay is off wait at Telegram
-for up to about 24 hours, and are read when it starts again.
+Messages sent while the relay is off wait at Telegram for up to about 24 hours, and are read when it
+starts again.
 
 ## Tests
 

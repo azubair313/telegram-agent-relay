@@ -85,11 +85,12 @@ describe("Pairing rules", () => {
   });
 
   test("a group chat is never accepted, even with the right code, and is not counted", () => {
-    const p = new Pairing({ code: CODE, startedAt: T0, maxAttempts: 1 });
+    const p = new Pairing({ code: CODE, startedAt: T0 });
     const group: TgMessage = { message_id: 2, from: { id: USER }, chat: { id: -100123, type: "group" }, date: T0 / 1000 + 1, text: CODE };
     const supergroup: TgMessage = { ...group, chat: { id: -100124, type: "supergroup" } };
     expect(p.consider(group, T0 + 1000).kind).toBe("ignored");
     expect(p.consider(supergroup, T0 + 1000).kind).toBe("ignored");
+    expect(p.consider(privateText(USER, "000000"), T0 + 1000)).toMatchObject({ attemptsLeft: PAIRING_MAX_ATTEMPTS - 1 });
     // Still open: the right code from the private chat pairs.
     expect(p.consider(privateText(USER, CODE), T0 + 2000).kind).toBe("paired");
   });
@@ -104,12 +105,31 @@ describe("Pairing rules", () => {
   });
 
   test("a message sent before pairing began is ignored, not counted", () => {
-    const p = new Pairing({ code: CODE, startedAt: T0, maxAttempts: 1 });
+    const p = new Pairing({ code: CODE, startedAt: T0 });
     expect(p.consider(privateText(USER, "hello", T0 - 60_000), T0 + 1000)).toEqual({
       kind: "ignored",
       reason: "sent before pairing began",
     });
+    expect(p.consider(privateText(USER, "000000"), T0 + 1000)).toMatchObject({ attemptsLeft: PAIRING_MAX_ATTEMPTS - 1 });
     expect(p.consider(privateText(USER, CODE), T0 + 2000).kind).toBe("paired");
+  });
+
+  test("a fast local clock neither hides the right code nor gives uncounted guesses", () => {
+    const p = new Pairing({ code: CODE, startedAt: T0 });
+    const skewed = T0 - 120_000;
+    expect(p.consider(privateText(USER, "000000", skewed), T0 + 1000)).toMatchObject({
+      kind: "wrong",
+      attemptsLeft: PAIRING_MAX_ATTEMPTS - 1,
+    });
+    expect(p.consider(privateText(USER, CODE, skewed), T0 + 2000).kind).toBe("paired");
+  });
+
+  test("/start, with or without a payload, is not a wrong code", () => {
+    const p = new Pairing({ code: CODE, startedAt: T0 });
+    for (const text of ["/start", "/start hello"]) {
+      expect(p.consider(privateText(USER, text), T0 + 1000)).toEqual({ kind: "ignored", reason: "start command" });
+    }
+    expect(p.consider(privateText(USER, "/started"), T0 + 1000)).toMatchObject({ attemptsLeft: PAIRING_MAX_ATTEMPTS - 1 });
   });
 });
 
