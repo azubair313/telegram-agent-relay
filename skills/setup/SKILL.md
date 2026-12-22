@@ -16,18 +16,17 @@ in a tmux pane, and then run this in their own terminal, from the checkout:
 ```
 
 It asks for the token without showing it, asks which tmux pane runs the agent (not the pane the
-setup runs in), pairs their
-Telegram account with a one-time code sent to the bot (only while the allowlist is empty), links
-`tg-reply` into `~/.local/bin`, starts the service (systemd on Linux, launchd on macOS), sends a
-"Relay connected" test message, and offers to add the reply rule to the agent's `CLAUDE.md` or
-`AGENTS.md`. Do not run it for them: it reads the token from the keyboard. Afterwards, do steps 7
-(voice) and 8 (two-step verification) with them, then the test in step 10.
+setup runs in), pairs their Telegram account with a one-time code sent to the bot (only while the
+allowlist is empty), links `tg-reply` into `~/.local/bin`, starts the service (systemd on Linux,
+launchd on macOS), sends a "Relay connected" test message, and offers to add the reply rule to the
+agent's `CLAUDE.md` or `AGENTS.md`. Do not run it for them: it reads the token from the keyboard.
+Afterwards, do steps 7 (voice) and 8 (two-step verification) with them, then the test in step 10.
 On native Windows, tell them to use WSL2; `install.sh` prints the steps.
 
 Use the manual steps below only if the guided setup cannot run. Follow them in order. Stop and
 ask the user when a step needs them: creating the bot, reading their own Telegram id, or choosing
-an option. Never print or store the bot token
-in a file in the repo, in a log, or in chat.
+an option. Never print or store the bot token in a file in the repo, in a log,
+or in chat.
 
 **Warnings to give the user before step 1:**
 

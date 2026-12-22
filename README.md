@@ -118,8 +118,8 @@ Pairing replaces looking up your Telegram id and writing the allowlist by hand.
 - It runs only from `./install.sh --setup`, and only while the allowlist
   (`~/.claude/channels/telegram/access.json`) is missing or empty. Once someone is on the
   allowlist, pairing stays off. The relay service itself never pairs.
-- The code is 6 random digits. It works once and expires after 10 minutes. Five wrong codes end
-  pairing; run the setup again for a new code.
+- The code is 6 random digits. It works once and expires after 10 minutes. A wrong code gets a
+  short reply, and five wrong codes end pairing; run the setup again for a new code.
 - Only a private chat with the bot counts. A code sent in a group is ignored.
 - On success the sender's id is written to `access.json` with mode 600, and pairing ends. Other
   keys already in that file are kept.
@@ -343,7 +343,7 @@ failure, with the error on stderr and no token in it.
 ## Security
 
 - **Allowlist.** Only the one Telegram id in `allowFrom` is accepted. Group chats are never accepted.
-  Messages from anyone else are dropped without a reply.
+  The relay drops messages from anyone else without a reply.
 - **Pairing.** Only from the guided setup, only while the allowlist is empty, with a single-use code
   that expires after 10 minutes. See [Pairing](#pairing).
 - **Token.** Keep the bot token in `~/.claude/channels/telegram/.env` with mode 600. Never paste it
@@ -389,12 +389,13 @@ tail -n 50 ~/Library/Logs/telegram-relay.log     # macOS
 - **Linux with systemd --user:** `./install.sh --now`. The unit is written to
   `~/.config/systemd/user/telegram-relay.service`, with this checkout's path and your `bun`.
   Logs: `journalctl --user -u telegram-relay -f`. Stop: `systemctl --user stop telegram-relay`.
+  Switch it off for good: `systemctl --user disable --now telegram-relay`.
 - **macOS:** `./install.sh --now` writes a launchd agent to
   `~/Library/LaunchAgents/dev.telegram-relay.plist` and loads it. It starts at login and restarts
   the relay if it exits. Logs: `~/Library/Logs/telegram-relay.log`. Stop, until the next login:
-  `launchctl bootout gui/$(id -u)/dev.telegram-relay`. Plain `./install.sh` does not
-  write the agent, because macOS would then start it at the next login. This path is tested with a
-  stand-in for `launchctl`, not on a Mac.
+  `launchctl bootout gui/$(id -u)/dev.telegram-relay`. To switch it off for good, also delete that
+  plist file. Plain `./install.sh` does not write the agent, because macOS would then start it at the
+  next login. This path is tested with a stand-in for `launchctl`, not on a Mac.
 - **Foreground, for a first look:** from the checkout,
 
   ```sh
