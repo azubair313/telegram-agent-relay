@@ -24,8 +24,11 @@ step-by-step procedure is [`skills/setup/SKILL.md`](skills/setup/SKILL.md). Foll
 - Check the requirements: Bun 1.4 or later, tmux, and either Linux with `systemd --user`, macOS, or
   WSL2 with systemd on Windows. Native Windows is not supported.
 - Clone the repository, if it is not already there.
-- Help the user pick the tmux pane that runs their agent (`tmux list-panes -a`), then set
-  `TG_TARGET` and `TG_PROFILE` in `relay.env` with them.
+- Help the user pick the tmux pane that runs their agent (`tmux list-panes -a`). The guided setup
+  asks for it and saves it as `TG_TARGET` in `relay.env`. Leave `TG_PROFILE=auto` unless detection
+  fails.
+- Restart the relay after any later change to `relay.env`: run `./install.sh --now`. Until then, it
+  keeps using the old settings.
 - Add the reply rule ([`docs/agents-md-snippet.md`](docs/agents-md-snippet.md)) to `AGENTS.md` or
   `CLAUDE.md`, once the user says yes.
 - Run the two-way test: the user sends `hello`, and you check that it arrives in your pane and
