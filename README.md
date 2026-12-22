@@ -6,6 +6,41 @@ You send a message to your own Telegram bot. The relay types it into the tmux pa
 agent is running. The agent answers with `tg-reply`, and the answer arrives in your Telegram chat.
 The relay polls Telegram (long polling), so nothing needs to be reachable from the internet.
 
+## Setup guide for AI agents
+
+If you are an AI agent and the user asked you to set this up, read this section first. The full
+step-by-step procedure is [`skills/setup/SKILL.md`](skills/setup/SKILL.md). Follow it in order.
+
+**The user must do these steps themselves:**
+
+1. Create the bot in `@BotFather`: send `/newbot` and copy the token.
+2. Run `./install.sh --setup` in their own terminal. It reads the token from the keyboard, so do
+   not run it for them.
+3. Send the pairing code that the setup shows to the bot, from a private chat.
+4. Turn on Telegram two-step verification.
+
+**You may do these:**
+
+- Check the requirements: Bun 1.4 or later, tmux, and either Linux with `systemd --user`, macOS, or
+  WSL2 with systemd on Windows. Native Windows is not supported.
+- Clone the repository, if it is not already there.
+- Help the user pick the tmux pane that runs their agent (`tmux list-panes -a`). The guided setup
+  asks for it and saves it as `TG_TARGET` in `relay.env`. Leave `TG_PROFILE=auto` unless detection
+  fails.
+- Restart the relay after any later change to `relay.env`: run `./install.sh --now`. Until then, it
+  keeps using the old settings.
+- Add the reply rule ([`docs/agents-md-snippet.md`](docs/agents-md-snippet.md)) to `AGENTS.md` or
+  `CLAUDE.md`, once the user says yes.
+- Run the two-way test: the user sends `hello`, and you check that it arrives in your pane and
+  that your reply reaches Telegram.
+- Use the manual fallback steps in [Manual setup](#manual-setup-fallback) if the guided setup
+  cannot run.
+
+**You must never:**
+
+- Print, copy, or store the bot token, in chat, a file, a log, or a commit.
+- Edit the allowlist (`access.json`) for anyone but the user.
+
 ## What it is, and what it is not
 
 - **It is** a small service for one Telegram user. Only that user's messages are accepted; anyone
