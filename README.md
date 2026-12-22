@@ -169,8 +169,8 @@ ask your agent to follow the guide in [`skills/setup/SKILL.md`](skills/setup/SKI
 8. **Turn off the Claude Code Telegram plugin's poller** if you have it enabled. Telegram allows only
    one poller per bot token. The relay refuses to start while the plugin's poller runs.
 9. **Start the service.** Run `./install.sh --now` (on Linux, or `systemctl --user enable --now
-   telegram-relay`). Check it with `systemctl --user status telegram-relay`. The log should show
-   `profile:` and `relay started`.
+   telegram-relay`). Check it with `systemctl --user status telegram-relay` (on macOS, read the log;
+   see [Running it](#running-it)). The log should show `profile:` and `relay started`.
 10. **Choose voice notes.** Leave `VOICE_BACKEND=none` for no voice, or pick one option from
     [Voice notes](#voice-notes). Restart the relay after any change.
 11. **Turn on Telegram two-step verification.** In Telegram, go to Settings, Privacy and Security,
@@ -367,7 +367,7 @@ tail -n 50 ~/Library/Logs/telegram-relay.log     # macOS
 | --- | --- |
 | The relay exits at start with `TG_TARGET is not set` | Set `TG_TARGET` in `relay.env` to the agent's pane, e.g. `work:0`, then restart. |
 | `no TELEGRAM_BOT_TOKEN found` | The token is missing from `~/.claude/channels/telegram/.env`. Check the line and the path. |
-| `another relay is running (pid N)` | An older relay is still running. Stop it with `systemctl --user stop telegram-relay`, then start again. |
+| `another relay is running (pid N)` | An older relay is still running. Stop it (see [Running it](#running-it)), then start again. |
 | `the Claude Code Telegram plugin poller is running` | Disable the plugin, or stop its poller, then start the relay. |
 | Log shows `getUpdates conflict` (409) | Another poller uses the same bot token. Stop it. The relay retries every 30 s. |
 | Messages are not reaching the agent | Check that `TG_TARGET` points at the agent's pane (`tmux list-panes -a`), and that the agent is running there. |
@@ -391,7 +391,8 @@ tail -n 50 ~/Library/Logs/telegram-relay.log     # macOS
   Logs: `journalctl --user -u telegram-relay -f`. Stop: `systemctl --user stop telegram-relay`.
 - **macOS:** `./install.sh --now` writes a launchd agent to
   `~/Library/LaunchAgents/dev.telegram-relay.plist` and loads it. It starts at login and restarts
-  the relay if it exits. Logs: `~/Library/Logs/telegram-relay.log`. Plain `./install.sh` does not
+  the relay if it exits. Logs: `~/Library/Logs/telegram-relay.log`. Stop, until the next login:
+  `launchctl bootout gui/$(id -u)/dev.telegram-relay`. Plain `./install.sh` does not
   write the agent, because macOS would then start it at the next login. This path is tested with a
   stand-in for `launchctl`, not on a Mac.
 - **Foreground, for a first look:** from the checkout,

@@ -2,9 +2,10 @@
 <!--
   launchd agent template for the Telegram relay on macOS. install.sh fills in the @...@ values and
   writes the result to ~/Library/LaunchAgents/. Do not edit the installed copy by hand: re-run
-  install.sh instead. It mirrors systemd/telegram-relay.service.in: it reads the non-secret
-  settings from ~/.config/telegram-relay/relay.env, starts at login, and restarts the relay if it
-  exits. The bot token is not here: the relay reads it from ~/.claude/channels/telegram/.env.
+  install.sh with its "now" or "setup" option instead. It mirrors
+  systemd/telegram-relay.service.in: it reads the non-secret settings from
+  ~/.config/telegram-relay/relay.env, starts at login, and restarts the relay if it exits.
+  The bot token is not here: the relay reads it from ~/.claude/channels/telegram/.env.
 -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">

@@ -2,7 +2,7 @@
 // agent session in a tmux pane, and keeps the typing indicator up while the
 // agent works. With the firstmate extra on (TG_FIRSTMATE=on), it also uses
 // firstmate's inbox fallback, /status and pane helpers. Run with `bun run start`,
-// or as the systemd --user unit that install.sh writes.
+// or as the service that install.sh writes (a systemd --user unit, or a launchd agent on macOS).
 
 import { readAllowlist } from "./allowlist.ts";
 import { cleanupOldFiles } from "./attachments.ts";

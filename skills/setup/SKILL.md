@@ -108,10 +108,10 @@ cd <the checkout>
 
 `install.sh` needs Bun. If it reports that Bun is missing, the user installs it with
 `curl -fsSL https://bun.sh/install | bash`, opens a new shell, and runs the script again.
-On macOS the script installs and loads a launchd agent instead; its log is
-`~/Library/Logs/telegram-relay.log`.
+On macOS the script installs and loads a launchd agent instead of a systemd unit.
 
-Check it: `systemctl --user status telegram-relay` and `journalctl --user -u telegram-relay -n 20`.
+Check it: `systemctl --user status telegram-relay` and `journalctl --user -u telegram-relay -n 20`,
+or on macOS `tail -n 20 ~/Library/Logs/telegram-relay.log`.
 The log should show `profile:` and `relay started`. It must not show the token.
 
 ## 7. Choose voice notes
