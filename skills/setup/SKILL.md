@@ -25,8 +25,11 @@ On native Windows, tell them to use WSL2; `install.sh` prints the steps.
 
 Use the manual steps below only if the guided setup cannot run. Follow them in order. Stop and
 ask the user when a step needs them: creating the bot, reading their own Telegram id, or choosing
-an option. Never print or store the bot token in a file in the repo, in a log,
-or in chat.
+an option. Never print, copy or store the bot token: not in chat, a file, a log or a commit.
+
+**Check the requirements first:** Bun 1.4 or later (`bun --version`), tmux (`tmux -V`), and an
+OS the relay supports: Linux with `systemd --user`, macOS, or WSL2 with systemd on Windows. Native
+Windows is not supported.
 
 **Warnings to give the user before step 1:**
 
@@ -77,7 +80,8 @@ content is exactly:
 ```
 
 Save it to `~/.claude/channels/telegram/access.json`. Keep the id as a JSON string or number,
-and keep only that one id in the list.
+and keep only that one id in the list. Never add or change an id for anyone but the user. The
+guided setup writes this file through pairing instead, so skip this step there.
 
 ## 4. Choose the target session
 
