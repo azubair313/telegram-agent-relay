@@ -195,6 +195,19 @@ service_running() {
   esac
 }
 
+# True unless the service is fully stopped: also while it waits to be restarted after an exit.
+service_active() {
+  local state
+  case "$SERVICE_KIND" in
+    systemd)
+      state="$(systemctl --user is-active "$UNIT" 2>/dev/null)" || true
+      case "$state" in active|activating|reloading|deactivating) return 0 ;; *) return 1 ;; esac
+      ;;
+    launchd) launchctl print "$(launchd_domain)/$LAUNCHD_LABEL" >/dev/null 2>&1 ;;
+    *) return 1 ;;
+  esac
+}
+
 print_run_yourself() {
   cat <<MSG
 No service manager found (no systemd --user, not macOS), so the service is not installed.
@@ -273,6 +286,12 @@ relay_env_get() {
   env -i HOME="$HOME" PATH="/usr/bin:/bin" bash -c 'set -a; . "$1" >/dev/null 2>&1; printf "%s" "${!2:-}"' _ "$RELAY_ENV" "$1"
 }
 
+# True when relay.env sets KEY to an empty value. The relay does not read the old key then.
+relay_env_blank() {
+  [ -f "$RELAY_ENV" ] || return 1
+  env -i HOME="$HOME" PATH="/usr/bin:/bin" bash -c 'set -a; . "$1" >/dev/null 2>&1; [ -z "${!2-unset}" ]' _ "$RELAY_ENV" "$1"
+}
+
 # Run a command with relay.env loaded, as the service would see it.
 with_relay_env() {
   ( set -a; [ ! -f "$RELAY_ENV" ] || . "$RELAY_ENV"; set +a; "$@" )
@@ -330,7 +349,7 @@ forget_offset() {
   local state_dir pid
   state_dir="$(relay_env_get TG_STATE_DIR)"
   state_dir="${state_dir:-$HOME/.local/state/telegram-relay}"
-  if service_running; then
+  if service_active; then
     stop_service
     echo "service: stopped, because the bot changed; the setup starts it again"
   fi
@@ -367,8 +386,10 @@ else
   if [ "$(saved_bot_id)" != "${TOKEN%%:*}" ]; then
     forget_offset
   fi
-  mkdir -p "$(dirname "$TOKEN_FILE")"
-  chmod 700 "$(dirname "$TOKEN_FILE")" 2>/dev/null || true
+  if [ ! -d "$(dirname "$TOKEN_FILE")" ]; then
+    mkdir -p "$(dirname "$TOKEN_FILE")"
+    chmod 700 "$(dirname "$TOKEN_FILE")"
+  fi
   tmp="$(mktemp "$(dirname "$TOKEN_FILE")/.env.XXXXXX")"
   chmod 600 "$tmp"
   { [ ! -f "$TOKEN_FILE" ] || grep -Ev '^[[:space:]]*TELEGRAM_BOT_TOKEN[[:space:]]*=' "$TOKEN_FILE" || true
@@ -385,6 +406,10 @@ CURRENT_TARGET="$(relay_env_get TG_TARGET)"
 BACKEND="$(relay_env_get TG_BACKEND)"
 [ -n "$BACKEND" ] || BACKEND="$(relay_env_get FM_SUPERVISOR_BACKEND)"
 BACKEND="${BACKEND:-tmux}"
+if relay_env_blank TG_BACKEND; then
+  relay_env_set TG_BACKEND "$BACKEND"
+  echo "config: set TG_BACKEND=$BACKEND in $RELAY_ENV; it was empty"
+fi
 AGENT_COMMANDS="$("$BUN" run "$PROJECT_DIR/src/setup.ts" agent-commands </dev/null)"
 HERE_PANE=""
 PANES=()
@@ -469,7 +494,7 @@ while :; do
   if target_ok "$choice"; then break; fi
 done
 TARGET="$choice"
-if [ "$TARGET" = "$CURRENT_TARGET" ]; then
+if [ "$TARGET" = "$CURRENT_TARGET" ] && ! relay_env_blank TG_TARGET; then
   echo "config: TG_TARGET stays $TARGET"
 else
   relay_env_set TG_TARGET "$TARGET"
@@ -504,8 +529,8 @@ ALLOWED="$(with_relay_env "$BUN" run "$PROJECT_DIR/src/setup.ts" allowed </dev/n
 if [ "$ALLOWED" -gt 0 ]; then
   echo "pairing: off; the allowlist already admits $ALLOWED user(s)"
 else
-  if service_running; then
-    yes_no "The relay service is running and would read the pairing code. Stop it for pairing?" y \
+  if service_active; then
+    yes_no "The relay service is on and would read the pairing code. Stop it for pairing?" y \
       || die "pairing needs the relay stopped; run the setup again when it can be stopped"
     stop_service
   fi
@@ -562,26 +587,35 @@ if [ -n "$PANE_DIR" ]; then
     if [ -f "$PANE_DIR/$name" ]; then SUGGEST="$PANE_DIR/$name"; break; fi
   done
 fi
+# Append the rule to a file, after a blank line when the file has text.
+append_rule() {
+  local gap=""
+  mkdir -p "$(dirname "$1")" || return 1
+  if [ -s "$1" ]; then
+    gap=$'\n'
+    [ -z "$(tail -c1 "$1")" ] || gap=$'\n\n'
+  fi
+  { printf '%s' "$gap" && cat "$SNIPPET"; } >> "$1"
+}
+
 echo "The agent needs a rule telling it to answer [telegram] messages with tg-reply."
-if [ -n "$SUGGEST" ]; then
-  doc="$(ask "Add it to which CLAUDE.md or AGENTS.md? Give a path, '-' to skip [$SUGGEST]: ")"
-  [ -n "$doc" ] || doc="$SUGGEST"
-else
-  doc="$(ask "Add it to which CLAUDE.md or AGENTS.md? Give a path, or press Enter to skip: ")"
-fi
-[ "$doc" != "-" ] || doc=""
-case "$doc" in "~"/*) doc="$HOME/${doc#"~/"}" ;; esac
+while :; do
+  if [ -n "$SUGGEST" ]; then
+    doc="$(ask "Add it to which CLAUDE.md or AGENTS.md? Give a path, '-' to skip [$SUGGEST]: ")"
+    [ -n "$doc" ] || doc="$SUGGEST"
+  else
+    doc="$(ask "Add it to which CLAUDE.md or AGENTS.md? Give a path, or press Enter to skip: ")"
+  fi
+  [ "$doc" != "-" ] || doc=""
+  case "$doc" in "~"|"~"/*) doc="$HOME${doc#"~"}" ;; esac
+  [ -d "$doc" ] || break
+  echo "$doc is a directory. Give the file, for example ${doc%/}/CLAUDE.md." >&2
+done
 if [ -z "$doc" ]; then
   echo "rule: skipped. Copy $SNIPPET into the agent's CLAUDE.md or AGENTS.md yourself."
 elif [ -f "$doc" ] && grep -qxF "$SNIPPET_MARK" "$doc"; then
   echo "rule: $doc already has it"
-elif yes_no "Append $SNIPPET to $doc?" n; then
-  mkdir -p "$(dirname "$doc")"
-  if [ -s "$doc" ]; then
-    [ -z "$(tail -c1 "$doc")" ] || printf '\n' >> "$doc"
-    printf '\n' >> "$doc"
-  fi
-  cat "$SNIPPET" >> "$doc"
+elif yes_no "Append $SNIPPET to $doc?" n && append_rule "$doc"; then
   echo "rule: appended to $doc"
 else
   echo "rule: skipped. Copy $SNIPPET into the agent's CLAUDE.md or AGENTS.md yourself."

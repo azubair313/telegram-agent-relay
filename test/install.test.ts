@@ -72,7 +72,21 @@ function shim(name: string, body: string): void {
 
 /** Panes: work:0 (%0) and firstmate:0 (%5) run in ~/agent; work:1 (%1), the setup's own, in ~/shell. Session 7 exists too. */
 function setupShims(opts: { uname?: string; panes?: string[] } = {}): void {
-  shim("systemctl", `echo "systemctl $*" >> "${calls}"\ncase "$*" in *is-active*) [ -e "${calls}.active" ]; exit $? ;; *restart*|*--now*) touch "${calls}.active" ;; *stop*) rm -f "${calls}.active" ;; esac\nexit 0`);
+  // The .waiting file stands for a service between automatic restarts: not running, but not stopped.
+  shim(
+    "systemctl",
+    `echo "systemctl $*" >> "${calls}"
+A="${calls}.active"; W="${calls}.waiting"
+case "$*" in
+  *is-active*)
+    if [ -e "$A" ]; then state=active; elif [ -e "$W" ]; then state=activating; else state=inactive; fi
+    case "$*" in *--quiet*) ;; *) echo "$state" ;; esac
+    [ "$state" = active ] || exit 3 ;;
+  *restart*|*--now*) rm -f "$W"; touch "$A" ;;
+  *stop*) rm -f "$A" "$W" ;;
+esac
+exit 0`,
+  );
   // Like launchd, bootout returns before the agent is gone, and bootstrap fails until it is.
   shim(
     "launchctl",
@@ -81,7 +95,7 @@ L="${calls}.loaded"; G="${calls}.going"
 case "$1" in
   bootout) [ -e "$L" ] || exit 3; rm "$L"; echo x > "$G" ;;
   bootstrap) [ ! -e "$G" ] || { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }; touch "$L" ;;
-  print) if [ -e "$G" ]; then rm "$G"; echo "state = running"; elif [ -e "$L" ]; then echo "state = running"; else exit 113; fi ;;
+  print) if [ -e "$G" ]; then rm "$G"; echo "state = running"; elif [ -e "${calls}.waiting" ]; then echo "state = spawn scheduled"; elif [ -e "$L" ]; then echo "state = running"; else exit 113; fi ;;
 esac`,
   );
   const panes = opts.panes ?? ["work:0.0  claude", "work:1.0  bash"];
@@ -224,18 +238,19 @@ describe("install.sh: existing install", () => {
     expect(r.out).not.toContain("service: installed");
   });
 
-  for (const [name, token, kept] of [
-    ["a different bot", OTHER_TOKEN, false],
-    ["the same bot", `${TOKEN.split(":")[0]}:AANewSecretForTheSameBot_abcdefgh`, true],
+  for (const [name, token, kept, state0] of [
+    ["a different bot", OTHER_TOKEN, false, "active"],
+    ["a different bot", OTHER_TOKEN, false, "waiting"],
+    ["the same bot", `${TOKEN.split(":")[0]}:AANewSecretForTheSameBot_abcdefgh`, true, "active"],
   ] as const) {
-    test(`--setup with a new token for ${name} ${kept ? "keeps" : "clears"} the saved offset`, async () => {
+    test(`--setup with a new token for ${name}, service ${state0}, ${kept ? "keeps" : "clears"} the saved offset`, async () => {
       setupShims({ uname: "Linux" });
       const files = writeExisting();
       const state = join(home, "relay-state");
       mkdirSync(state);
       writeFileSync(join(state, "offset.txt"), "900000001\n");
       writeFileSync(files.relayEnv, `${readFileSync(files.relayEnv, "utf8")}TG_STATE_DIR=${state}\n`);
-      writeFileSync(`${calls}.active`, "");
+      writeFileSync(`${calls}.${state0}`, "");
       const tg = fakeTelegram();
       try {
         const r = await runInstall(["--setup"], ["n", token, "", ""], env(tg.url));
@@ -248,6 +263,77 @@ describe("install.sh: existing install", () => {
       }
     });
   }
+
+  for (const uname of ["Linux", "Darwin"]) {
+    test(`${uname}: a service waiting to be restarted must be stopped before pairing`, async () => {
+      setupShims({ uname });
+      const files = writeExisting();
+      writeFileSync(files.access, '{"allowFrom": []}\n');
+      writeFileSync(`${calls}.waiting`, "");
+      const tg = fakeTelegram();
+      try {
+        const r = await runInstall(["--setup"], ["", "", "n"], env(tg.url));
+        expect(r.code).toBe(1);
+        expect(r.err).toContain("Stop it for pairing?");
+        expect(r.out).not.toContain("Pairing code");
+      } finally {
+        tg.stop();
+      }
+    });
+  }
+
+  test("--setup stops at a malformed allowlist before it touches the service or shows a code", async () => {
+    setupShims({ uname: "Linux" });
+    const files = writeExisting();
+    const broken = `{"allowFrom": ["${USER}"],}\n`;
+    writeFileSync(files.access, broken);
+    writeFileSync(`${calls}.active`, "");
+    const tg = fakeTelegram();
+    try {
+      const r = await runInstall(["--setup"], ["", "", "y"], env(tg.url));
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("is not valid JSON");
+      expect(r.out).not.toContain("Pairing code");
+      expect(existsSync(`${calls}.active`)).toBe(true);
+      expect(readFileSync(files.access, "utf8")).toBe(broken);
+    } finally {
+      tg.stop();
+    }
+  });
+
+  test("--setup fills in empty TG_TARGET and TG_BACKEND lines that hide the old keys", async () => {
+    setupShims({ uname: "Linux" });
+    const files = writeExisting();
+    writeFileSync(files.relayEnv, "FM_SUPERVISOR_TARGET=firstmate:0\nFM_SUPERVISOR_BACKEND=tmux\nTG_TARGET=\nTG_BACKEND=\n");
+    const tg = fakeTelegram();
+    try {
+      const r = await runInstall(["--setup"], ["", "", "-"], env(tg.url));
+      expect(r.code).toBe(0);
+      expect(readFileSync(files.relayEnv, "utf8")).toBe(
+        "FM_SUPERVISOR_TARGET=firstmate:0\nFM_SUPERVISOR_BACKEND=tmux\nTG_TARGET=firstmate:0\nTG_BACKEND=tmux\n",
+      );
+    } finally {
+      tg.stop();
+    }
+  });
+
+  test("--setup saves a token in an existing directory without changing the directory's mode", async () => {
+    setupShims({ uname: "Linux" });
+    const files = writeExisting();
+    const shared = join(home, "shared");
+    mkdirSync(shared);
+    chmodSync(shared, 0o755);
+    writeFileSync(files.relayEnv, `${readFileSync(files.relayEnv, "utf8")}TG_ENV_FILE=${shared}/relay-token.env\n`);
+    const tg = fakeTelegram();
+    try {
+      const r = await runInstall(["--setup"], [TOKEN, "", ""], env(tg.url));
+      expect(r.code).toBe(0);
+      expect(statSync(shared).mode & 0o777).toBe(0o755);
+      expect(statSync(join(shared, "relay-token.env")).mode & 0o777).toBe(0o600);
+    } finally {
+      tg.stop();
+    }
+  });
 
   test("--setup asks before changing an existing target, and no means no", async () => {
     setupShims({ uname: "Linux" });
@@ -317,6 +403,7 @@ describe("install.sh --setup: new install", () => {
       expect(queued).toBe(true);
 
       const envFile = join(home, ".claude", "channels", "telegram", ".env");
+      expect(statSync(dirname(envFile)).mode & 0o777).toBe(0o700);
       expect(readFileSync(envFile, "utf8")).toBe(`TELEGRAM_BOT_TOKEN=${TOKEN}\n`);
       expect(statSync(envFile).mode & 0o777).toBe(0o600);
 
@@ -425,6 +512,14 @@ describe("install.sh --setup: new install", () => {
     const r = await pairedSetup(["", "7", "-"]);
     expect(r.code).toBe(0);
     expect(r.relayEnv).toContain("TG_TARGET=7:\n");
+  });
+
+  test("a directory is asked again for the rule, and a failed append does not end the setup", async () => {
+    const r = await pairedSetup(["", "", `${home}/agent`, `${home}/agent/CLAUDE.md/nested.md`, "y"]);
+    expect(r.code).toBe(0);
+    expect(r.err).toContain(`${home}/agent is a directory`);
+    expect(r.out).toContain("rule: skipped");
+    expect(r.out).toContain("Done.");
   });
 
   test("a service that cannot start is reported, and the setup still reaches the reply rule", async () => {

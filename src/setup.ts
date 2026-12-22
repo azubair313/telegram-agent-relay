@@ -13,12 +13,11 @@
 
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { readAllowlist } from "./allowlist.ts";
 import { loadConfig, readTokenFromEnvFile, redact } from "./config.ts";
 import {
+  allowedCount,
   newPairingCode,
   Pairing,
-  pairingAllowed,
   PAIRING_MAX_ATTEMPTS,
   PAIRING_TTL_MS,
   writePairedUser,
@@ -102,7 +101,7 @@ async function checkToken(): Promise<number> {
   const env = process.env;
   const token =
     env.TG_SETUP_TOKEN ??
-    readTokenFromEnvFile(env.TG_ENV_FILE ?? join(env.HOME ?? homedir(), ".claude", "channels", "telegram", ".env"));
+    readTokenFromEnvFile(env.TG_ENV_FILE || join(env.HOME ?? homedir(), ".claude", "channels", "telegram", ".env"));
   if (!/^\d+:[A-Za-z0-9_-]{20,}$/.test(token)) {
     console.error("setup: that does not look like a bot token (digits, a colon, then letters, digits, _ and -)");
     return 1;
@@ -120,9 +119,14 @@ async function checkToken(): Promise<number> {
 async function pair(): Promise<number> {
   const cfg = loadConfig();
   const scrub = (s: string) => redact(s, cfg.token);
-  if (!pairingAllowed(cfg.accessFile)) {
-    console.log("pairing: off, because the allowlist already admits someone");
-    return 3;
+  try {
+    if (allowedCount(cfg.accessFile) > 0) {
+      console.log("pairing: off, because the allowlist already admits someone");
+      return 3;
+    }
+  } catch (err) {
+    console.error(`pairing: ${(err as Error).message}`);
+    return 1;
   }
   const state = new StateStore(cfg.stateDir);
   const relayPid = state.readPid();
@@ -188,8 +192,13 @@ async function main(argv: string[]): Promise<number> {
     case "check-token":
       return checkToken();
     case "allowed":
-      console.log(String(readAllowlist(loadConfig().accessFile).size));
-      return 0;
+      try {
+        console.log(String(allowedCount(loadConfig().accessFile)));
+        return 0;
+      } catch (err) {
+        console.error(`setup: ${(err as Error).message}`);
+        return 1;
+      }
     case "agent-commands":
       console.log(Object.values(PROFILES).flatMap((p) => p.commands).join("\n"));
       return 0;

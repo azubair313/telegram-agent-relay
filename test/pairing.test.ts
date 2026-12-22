@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readAllowlist } from "../src/allowlist.ts";
 import {
+  allowedCount,
   codesMatch,
   newPairingCode,
   Pairing,
-  pairingAllowed,
   PAIRING_MAX_ATTEMPTS,
   PAIRING_TTL_MS,
   writePairedUser,
@@ -134,13 +134,17 @@ describe("Pairing rules", () => {
 });
 
 describe("allowlist writes", () => {
-  test("pairing is allowed only while the allowlist is missing or empty", () => {
+  test("counts the admitted users, and refuses a malformed file instead of reading it as empty", () => {
     const access = join(dir, "access.json");
-    expect(pairingAllowed(access)).toBe(true);
+    expect(allowedCount(access)).toBe(0);
     writeFileSync(access, JSON.stringify({ allowFrom: [] }));
-    expect(pairingAllowed(access)).toBe(true);
+    expect(allowedCount(access)).toBe(0);
     writeFileSync(access, JSON.stringify({ allowFrom: ["123"] }));
-    expect(pairingAllowed(access)).toBe(false);
+    expect(allowedCount(access)).toBe(1);
+    writeFileSync(access, '{"allowFrom": ["123"],}');
+    expect(() => allowedCount(access)).toThrow(/not valid JSON/);
+    writeFileSync(access, '["123"]');
+    expect(() => allowedCount(access)).toThrow(/not a JSON object/);
   });
 
   test("writes the id with mode 600 and keeps other keys", () => {

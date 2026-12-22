@@ -10,7 +10,7 @@
 import { createHash, randomInt, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { readAllowlist } from "./allowlist.ts";
+import { parseAllowlist } from "./allowlist.ts";
 import type { TgMessage } from "./telegram.ts";
 
 /** How long a pairing code is valid. */
@@ -106,9 +106,24 @@ export class Pairing {
   }
 }
 
-/** True when pairing may start: the allowlist file is missing, or admits nobody. */
-export function pairingAllowed(accessFile: string): boolean {
-  return readAllowlist(accessFile).size === 0;
+/** The access.json document, or {} when the file is missing. Throws when it is not a JSON object. */
+function readAccessDoc(accessFile: string): Record<string, unknown> {
+  if (!existsSync(accessFile)) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(accessFile, "utf8"));
+  } catch {
+    throw new Error(`${accessFile} is not valid JSON; fix or remove it, then run the setup again`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`${accessFile} is not a JSON object; fix or remove it, then run the setup again`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+/** How many users the allowlist admits. Pairing may start only at 0. Throws when the file is malformed. */
+export function allowedCount(accessFile: string): number {
+  return parseAllowlist(readAccessDoc(accessFile)).size;
 }
 
 /**
@@ -118,20 +133,8 @@ export function pairingAllowed(accessFile: string): boolean {
  */
 export function writePairedUser(accessFile: string, userId: number): void {
   if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error("only a positive user id can be paired");
-  let doc: Record<string, unknown> = {};
-  if (existsSync(accessFile)) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(readFileSync(accessFile, "utf8"));
-    } catch {
-      throw new Error(`${accessFile} is not valid JSON; fix or remove it, then run the setup again`);
-    }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      throw new Error(`${accessFile} is not a JSON object; fix or remove it, then run the setup again`);
-    }
-    doc = parsed as Record<string, unknown>;
-  }
-  if (!pairingAllowed(accessFile)) throw new Error("the allowlist already admits someone; pairing is off");
+  const doc = readAccessDoc(accessFile);
+  if (parseAllowlist(doc).size > 0) throw new Error("the allowlist already admits someone; pairing is off");
   doc.allowFrom = [String(userId)];
   mkdirSync(dirname(accessFile), { recursive: true, mode: 0o700 });
   const tmp = `${accessFile}.pairing.tmp`;
