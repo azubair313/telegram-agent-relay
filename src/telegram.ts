@@ -108,6 +108,11 @@ export class BotApi implements TelegramApi {
     return payload.result as T;
   }
 
+  /** The bot's own account. Used by the guided setup to check a token. */
+  async getMe(): Promise<{ id: number; username?: string }> {
+    return this.call<{ id: number; username?: string }>("getMe", {}, 15_000);
+  }
+
   async getUpdates(offset: number, timeoutSec: number): Promise<TgUpdate[]> {
     return this.call<TgUpdate[]>(
       "getUpdates",

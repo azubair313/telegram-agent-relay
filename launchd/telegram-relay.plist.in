@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  launchd agent template for the Telegram relay on macOS. install.sh fills in the @...@ values and
+  writes the result to ~/Library/LaunchAgents/. Do not edit the installed copy by hand: re-run
+  install.sh with its "now" or "setup" option instead. It mirrors
+  systemd/telegram-relay.service.in: it reads the non-secret settings from
+  ~/.config/telegram-relay/relay.env, starts at login, and restarts the relay if it exits.
+  The bot token is not here: the relay reads it from ~/.claude/channels/telegram/.env.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>@LABEL@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>set -a; . "$HOME/.config/telegram-relay/relay.env"; set +a; exec "$0" run src/main.ts</string>
+    <string>@BUN@</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@PROJECT_DIR@</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>@HOME@/.bun/bin:@HOME@/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>StandardOutPath</key>
+  <string>@HOME@/Library/Logs/telegram-relay.log</string>
+  <key>StandardErrorPath</key>
+  <string>@HOME@/Library/Logs/telegram-relay.log</string>
+</dict>
+</plist>
