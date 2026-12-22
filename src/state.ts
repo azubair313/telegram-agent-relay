@@ -93,3 +93,14 @@ export function processAlive(pid: number): boolean {
     return (err as NodeJS.ErrnoException).code === "EPERM";
   }
 }
+
+/** The pid of the Claude Code Telegram plugin's poller when it is alive, else null. It would consume the same updates. */
+export function pluginPollerAlive(pidFile: string): number | null {
+  let pid: number;
+  try {
+    pid = Number.parseInt(readFileSync(pidFile, "utf8").trim(), 10);
+  } catch {
+    return null;
+  }
+  return Number.isSafeInteger(pid) && pid > 0 && processAlive(pid) ? pid : null;
+}

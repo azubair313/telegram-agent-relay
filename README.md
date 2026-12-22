@@ -20,8 +20,8 @@ The relay polls Telegram (long polling), so nothing needs to be reachable from t
 
 ## Requirements
 
-- Linux with `systemd --user` for the service. macOS works too, but you run the relay yourself
-  (see [Running it](#running-it)).
+- Linux with `systemd --user`, or macOS (a launchd agent). On Windows, use WSL2 with systemd
+  turned on; native Windows is not supported (see [Windows](#windows)).
 - [Bun](https://bun.sh) 1.4 or later. No other dependencies.
 - tmux, with your agent running in a pane.
 - A Telegram account and a bot token from BotFather.
@@ -35,6 +35,14 @@ The relay polls Telegram (long polling), so nothing needs to be reachable from t
 There are two parts: the relay service, which you always need, and the Claude Code plugin, which is
 optional and only adds a setup skill and a `/tg-reply` command.
 
+**Before you start, read these two warnings:**
+
+- **A Telegram message carries the same weight as the keyboard.** Anyone who can message the bot can
+  make the agent act on your machine. Keep the allowlist to your own Telegram id, and keep the bot
+  token secret.
+- **The relay works without the Claude org Channels feature.** If your organisation turned Channels
+  off on purpose, check with your admin before you set this up.
+
 ### 1. Get the code
 
 ```sh
@@ -42,23 +50,52 @@ git clone https://github.com/sylergy-zubair/telegram-agent-relay.git ~/telegram-
 cd ~/telegram-relay
 ```
 
-Use a folder you will keep. The systemd service runs from this checkout, so moving it later means
-running `./install.sh` again.
+Use a folder you will keep. The service runs from this checkout, so moving it later means running
+the setup again.
 
-### 2. Install the service (manual)
+### 2. Create the bot (by hand)
+
+In Telegram, open a chat with `@BotFather`, send `/newbot`, choose a name and a username ending in
+`bot`, and copy the token. Start your agent in a tmux pane too, so the setup can offer it.
+
+### 3. Run the guided setup
+
+Run it in your own terminal, not through the agent, because it asks for the token:
 
 ```sh
-./install.sh            # writes the config template and the systemd unit; does not start it
+./install.sh --setup
 ```
 
-Do not start the service yet. It needs the token, the allowlist and `TG_TARGET` from the setup
-steps below, and setup step 8 starts it.
+It runs in user space, with no sudo, and it:
 
-`install.sh` runs in user space, with no sudo. It needs Bun on your `PATH` or at `~/.bun/bin/bun`.
-If Bun is missing, it prints the install command and stops. It never writes your bot token, and it
-does not overwrite an existing `relay.env`.
+1. Stops if the Claude Code Telegram plugin's poller is running. Telegram allows one poller per bot
+   token, so disable that plugin first.
+2. Asks for the bot token without showing it, checks it with Telegram, and saves it to
+   `~/.claude/channels/telegram/.env` with mode 600. If a token is already saved, it offers to keep it.
+3. Lists your tmux panes, offers the one you are in, and saves your choice as `TG_TARGET` in
+   `~/.config/telegram-relay/relay.env`. It asks before it changes a value that is already set.
+4. Links `tg-reply` into `~/.local/bin`, so the agent can run it by name. It warns you if
+   `~/.local/bin` is not on your `PATH`, and it never replaces a different `tg-reply` already there.
+5. Pairs your Telegram account, if nobody is on the allowlist yet. It shows a 6-digit code; send
+   that code to your bot from a private chat. See [Pairing](#pairing).
+6. Installs and starts the service (systemd on Linux, launchd on macOS) and sends "Relay connected"
+   to your Telegram chat.
+7. Offers to add the reply rule ([`docs/agents-md-snippet.md`](docs/agents-md-snippet.md)) to the
+   agent's `CLAUDE.md` or `AGENTS.md`. It appends only after you say yes, and never twice.
 
-### 3. Install the Claude Code plugin (optional)
+It needs Bun on your `PATH` or at `~/.bun/bin/bun`. If Bun is missing, it prints the install command
+and stops. You can run it again at any time; it keeps what is already set unless you change it.
+
+### 4. Turn on Telegram two-step verification (by hand)
+
+In Telegram, go to Settings, Privacy and Security, Two-Step Verification. A stolen Telegram account
+can message the bot, so do this before you rely on the relay.
+
+Then send `hello` from Telegram. Your agent's pane should show a line that starts with
+`[telegram] hello`. Ask the agent to reply; the reply should arrive in Telegram. For voice notes,
+see [Voice notes](#voice-notes).
+
+### 5. Install the Claude Code plugin (optional)
 
 From Claude Code:
 
@@ -69,23 +106,39 @@ From Claude Code:
 
 To install from your local checkout instead, give `/plugin marketplace add` the checkout's path.
 The plugin gives you the `telegram-relay:setup` skill and the `/tg-reply` command.
-It does not register an MCP server or a channel, and it does not start the relay. Install the
-service in step 2 for that.
+It does not register an MCP server or a channel, and it does not start the relay.
 
-## Setup, in order
+### Pairing
 
-You can follow these steps yourself, or ask your agent to follow the guide in
-[`skills/setup/SKILL.md`](skills/setup/SKILL.md).
+Pairing replaces looking up your Telegram id and writing the allowlist by hand.
 
-**Before you start, read these two warnings:**
+- It runs only from `./install.sh --setup`, and only while the allowlist
+  (`~/.claude/channels/telegram/access.json`) is missing or empty. Once someone is on the
+  allowlist, pairing stays off. The relay service itself never pairs.
+- The code is 6 random digits. It works once and expires after 10 minutes. Five wrong codes end
+  pairing; run the setup again for a new code.
+- Only a private chat with the bot counts. A code sent in a group is ignored.
+- On success the sender's id is written to `access.json` with mode 600, and pairing ends. Other
+  keys already in that file are kept.
+- The code is shown only on your terminal. It is not logged, and neither is the token.
+- The relay must be stopped while pairing runs, because only one program can read the bot's
+  messages. The setup offers to stop it.
 
-- **A Telegram message carries the same weight as the keyboard.** Anyone who can message the bot can
-  make the agent act on your machine. Keep the allowlist to your own Telegram id, and keep the bot
-  token secret.
-- **The relay works without the Claude org Channels feature.** If your organisation turned Channels
-  off on purpose, check with your admin before you set this up.
+### Windows
 
-Then:
+Native Windows (Git Bash, MSYS, Cygwin) is not supported: `install.sh` stops and prints these
+steps. Use WSL2:
+
+1. In PowerShell as administrator, run `wsl --install`, then restart.
+2. In WSL, turn on systemd: add `[boot]` and `systemd=true` on two lines to `/etc/wsl.conf`, then run
+   `wsl --shutdown` from Windows and open WSL again. `install.sh` reminds you if systemd is off.
+3. Install tmux and Bun inside WSL, clone this repository there, and run `./install.sh --setup`.
+4. Run your agent in tmux inside WSL too.
+
+## Manual setup (fallback)
+
+Use these steps if you cannot run the guided setup, or want to do each step yourself. You can also
+ask your agent to follow the guide in [`skills/setup/SKILL.md`](skills/setup/SKILL.md).
 
 1. **Create the bot.** In Telegram, open a chat with `@BotFather`, send `/newbot`, choose a name and
    a username ending in `bot`, and copy the token.
@@ -100,28 +153,31 @@ Then:
    {"allowFrom": ["<your id>"]}
    ```
 
-5. **Write the config.** Edit `~/.config/telegram-relay/relay.env`, which `install.sh` wrote from
-   `relay.env.example` (it never overwrites an existing one).
+5. **Install the config and service** with `./install.sh`. It writes
+   `~/.config/telegram-relay/relay.env` from `relay.env.example` (it never overwrites an existing
+   one) and installs the service, but does not start it. It never writes your bot token.
+6. **Write the config.** Edit `~/.config/telegram-relay/relay.env`.
    Set `TG_TARGET` to your agent's pane. Find it with `tmux list-panes -a`; it looks like `work:0`.
    Leave `TG_PROFILE=auto` unless detection fails. See [Configuration](#configuration).
-6. **Choose the target session.** Start your agent in that tmux pane. With `TG_PROFILE=auto`, the
+7. **Choose the target session.** Start your agent in that tmux pane. With `TG_PROFILE=auto`, the
    profile is detected on the first message where the agent is recognised, and kept until the relay
    restarts. If you change the agent or the pane, restart the relay.
-7. **Turn off the Claude Code Telegram plugin's poller** if you have it enabled. Telegram allows only
+8. **Turn off the Claude Code Telegram plugin's poller** if you have it enabled. Telegram allows only
    one poller per bot token. The relay refuses to start while the plugin's poller runs.
-8. **Install and start the service.** Run `./install.sh --now` (or `./install.sh` and then
-   `systemctl --user enable --now telegram-relay`). Check it with
-   `systemctl --user status telegram-relay`. The log should show `profile:` and `relay started`.
-9. **Choose voice notes.** Leave `VOICE_BACKEND=none` for no voice, or pick one option from
-   [Voice notes](#voice-notes). Restart the relay after any change.
-10. **Turn on Telegram two-step verification.** In Telegram, go to Settings, Privacy and Security,
+9. **Start the service.** Run `./install.sh --now` (on Linux, or `systemctl --user enable --now
+   telegram-relay`). Check it with `systemctl --user status telegram-relay`. The log should show
+   `profile:` and `relay started`.
+10. **Choose voice notes.** Leave `VOICE_BACKEND=none` for no voice, or pick one option from
+    [Voice notes](#voice-notes). Restart the relay after any change.
+11. **Turn on Telegram two-step verification.** In Telegram, go to Settings, Privacy and Security,
     Two-Step Verification. A stolen Telegram account can message the bot, so do this before you rely
     on the relay.
-11. **Add the reply rule to your agent.** Copy [`docs/agents-md-snippet.md`](docs/agents-md-snippet.md)
+12. **Add the reply rule to your agent.** Copy [`docs/agents-md-snippet.md`](docs/agents-md-snippet.md)
     into the agent's `AGENTS.md` (or `CLAUDE.md` for Claude Code). The snippet calls `tg-reply` by
-    name, but it is not on your `PATH`, so replace `tg-reply` with the full path of this checkout's
-    `bin/tg-reply`, for example `/home/you/telegram-relay/bin/tg-reply`.
-12. **Run a two-way test.** Send `hello` from Telegram. Your agent's pane should show a line that
+    name. Put it on your `PATH` with `ln -s "$PWD/bin/tg-reply" ~/.local/bin/tg-reply` (with
+    `~/.local/bin` on your `PATH`), or replace `tg-reply` in the snippet with the full path of this
+    checkout's `bin/tg-reply`, for example `/home/you/telegram-relay/bin/tg-reply`.
+13. **Run a two-way test.** Send `hello` from Telegram. Your agent's pane should show a line that
     starts with `[telegram] hello`. Ask the agent to reply; the reply should arrive in Telegram. If
     voice is on, send a voice note and check for `Heard: …`.
 
@@ -186,7 +242,7 @@ A screen with a live clock or spinner may never look stable, so generic mode may
 messages. Use a named profile in that case.
 
 Only the profiles marked "yes" have been checked against that agent's real screen. For the others,
-run the two-way test in step 12 before you rely on them.
+run the two-way test (send `hello`, ask for a reply) before you rely on them.
 
 ## Voice notes
 
@@ -233,7 +289,9 @@ shell. Put the key in a private systemd drop-in instead: run `systemctl --user e
 add a `[Service]` section with `Environment=<NAME>=<the key>` (where `<NAME>` is the value of
 `VOICE_API_KEY_ENV`), save, then run `chmod 600` on the drop-in file it created under
 `~/.config/systemd/user/telegram-relay.service.d/`. The drop-in survives re-running `install.sh`.
-On macOS, export the variable in the shell that runs the relay.
+On macOS, the launchd agent does not see your shell's variables either. Run
+`launchctl setenv <NAME> <the key>`, then `./install.sh --now` to restart the agent. This lasts until
+you log out, so run it again after a restart.
 
 **Failures:** every failure gets a short reply and injects nothing. The backend is not set up, the
 download fails, the service or model fails, the transcript is empty, or the note takes longer than
@@ -267,9 +325,12 @@ line per file with the saved path:
 The agent answers with `tg-reply`:
 
 ```sh
-/path/to/telegram-relay/bin/tg-reply "the build passed"
-some-command | /path/to/telegram-relay/bin/tg-reply
+tg-reply "the build passed"
+some-command | tg-reply
 ```
+
+`./install.sh --setup` links it into `~/.local/bin`. Without that link, call
+`/path/to/telegram-relay/bin/tg-reply` by its full path.
 
 It sends to the chat awaiting an answer, or to the single allowlisted user when nothing is pending.
 Text is sent plain (no Markdown parsing) and split at Telegram's 4096-character limit. It exits 1 on
@@ -279,9 +340,11 @@ failure, with the error on stderr and no token in it.
 
 - **Allowlist.** Only the one Telegram id in `allowFrom` is accepted. Group chats are never accepted.
   Messages from anyone else are dropped without a reply.
+- **Pairing.** Only from the guided setup, only while the allowlist is empty, with a single-use code
+  that expires after 10 minutes. See [Pairing](#pairing).
 - **Token.** Keep the bot token in `~/.claude/channels/telegram/.env` with mode 600. Never paste it
   into chat, a commit, or an issue. The relay never logs or prints it.
-- **Two-step verification.** Turn it on for your Telegram account (see step 10).
+- **Two-step verification.** Turn it on for your Telegram account (see [step 4](#4-turn-on-telegram-two-step-verification-by-hand)).
 - **What a message can do.** A message is typed into your agent as if you typed it. The agent may
   run commands, edit files and spend money on your accounts. Only send what you would type yourself.
 - **Voice and attachments.** Audio and files leave the machine only when you choose a cloud voice
@@ -293,6 +356,7 @@ Check the log first:
 
 ```sh
 journalctl --user -u telegram-relay -n 50        # Linux
+tail -n 50 ~/Library/Logs/telegram-relay.log     # macOS
 ```
 
 | Symptom | Cause and fix |
@@ -306,31 +370,35 @@ journalctl --user -u telegram-relay -n 50        # Linux
 | `The agent session is not reachable (session not running)` | The pane is gone. Start the agent in that pane. |
 | `agent busy or unsent input did not clear` | The agent was busy, or text was typed in its prompt, for longer than `TG_COMPOSER_WAIT_MS`. Send the message again when it is idle. |
 | The wrong profile is used, or none is found | Set `TG_PROFILE` to the agent's name, or `generic`. Restart the relay after starting the agent. |
-| The agent gets the message but `tg-reply` fails with "command not found" | Use the full path to `bin/tg-reply` in the agent's `AGENTS.md`. |
+| The agent gets the message but `tg-reply` fails with "command not found" | Run `./install.sh --setup` to link it into `~/.local/bin`, and put `~/.local/bin` on the agent's `PATH`. Or use the full path to `bin/tg-reply` in the agent's `AGENTS.md`. |
+| Pairing says `the code expired` or `too many wrong codes` | Run `./install.sh --setup` again for a new code. |
+| Pairing never starts: `pairing: off` | Someone is already on the allowlist. Pairing is only for a new install; edit `access.json` by hand to change the user. |
+| `native Windows is not supported` | Run the relay inside WSL2. See [Windows](#windows). |
 | `Voice notes unavailable` | `VOICE_BACKEND` is `none`, or the backend is not set up. The log names the reason. |
 | `Status needs the firstmate extra` | `/status` is a firstmate feature. Set `TG_FIRSTMATE=on` and `FM_HOME` if you want it. |
 | `TG_BACKEND "herdr" needs the firstmate extra` | Set `TG_FIRSTMATE=on`, or use `TG_BACKEND=tmux`. |
-| macOS: the service does not start | macOS has no `systemd --user`. Run the relay in a terminal or tmux window. See [Running it](#running-it). |
+| macOS: the service does not start | Check `~/Library/Logs/telegram-relay.log`, then run `./install.sh --now` to load the launchd agent again. |
+| WSL: `systemd is not running` | Turn on systemd in `/etc/wsl.conf`. See [Windows](#windows). |
 
 ## Running it
 
 - **Linux with systemd --user:** `./install.sh --now`. The unit is written to
   `~/.config/systemd/user/telegram-relay.service`, with this checkout's path and your `bun`.
   Logs: `journalctl --user -u telegram-relay -f`. Stop: `systemctl --user stop telegram-relay`.
-- **macOS:** `install.sh` writes the config but does not install a service. Run the relay in a
-  terminal or tmux window:
+- **macOS:** `./install.sh --now` writes a launchd agent to
+  `~/Library/LaunchAgents/dev.telegram-relay.plist` and loads it. It starts at login and restarts
+  the relay if it exits. Logs: `~/Library/Logs/telegram-relay.log`. Plain `./install.sh` writes the
+  agent without loading it. This path is tested with a stand-in for `launchctl`, not on a Mac.
+- **Foreground, for a first look:** from the checkout,
 
   ```sh
   set -a; . ~/.config/telegram-relay/relay.env; set +a
-  cd ~/telegram-relay && ~/.bun/bin/bun run src/main.ts
+  bun run src/main.ts
   ```
 
-  Or write a launchd agent yourself. This path was not tested on macOS.
-- **Foreground, for a first look:** the same commands as above, from the checkout.
-
-Switch it off with `systemctl --user disable --now telegram-relay`. Nothing is removed from Telegram.
-Messages sent while the relay is off wait at Telegram for up to about 24 hours, and are read when it
-starts again.
+Remove the service with `./install.sh --uninstall`. It keeps `relay.env`, the token and the
+allowlist. Nothing is removed from Telegram. Messages sent while the relay is off wait at Telegram
+for up to about 24 hours, and are read when it starts again.
 
 ## Tests
 
@@ -341,8 +409,11 @@ bun test
 The tests use fakes for Telegram, the agent pane (a fake tmux), the session and the inbox. They cover
 the allowlist, message splitting, profile detection and screen classification, the tmux session
 (typing, submitting, the generic idle-wait), waiting for terminal input, the session-down fallback,
-voice handling, `/status`, reply targeting, token redaction, attachments, and config migration. They
-talk to nothing real.
+voice handling, `/status`, reply targeting, token redaction, attachments, config migration, and
+pairing (expiry, single use, wrong attempts, group chats, the allowlist rule). `test/install.test.ts`
+runs `install.sh` against a temporary `HOME`, with stand-ins for `systemctl`, `launchctl`, `tmux`
+and a local fake Telegram server; it checks that an existing install keeps its token, allowlist and
+`relay.env` unchanged. They talk to nothing real.
 
 ## Files
 
@@ -359,8 +430,9 @@ talk to nothing real.
 | `src/telegram.ts` | Bot API client (long polling) |
 | `src/attachments.ts` | file names, saving and clean-up of files sent from Telegram |
 | `src/allowlist.ts`, `src/split.ts`, `src/state.ts`, `src/config.ts` | allowlist, splitting, durable state, config |
+| `src/pairing.ts`, `src/setup.ts` | pairing rules, and the helpers `install.sh --setup` runs (token check, pairing) |
 | `bin/tg-session.sh` | firstmate extra only: reaches firstmate's backend library |
-| `install.sh`, `systemd/telegram-relay.service.in` | user-space install |
+| `install.sh`, `systemd/telegram-relay.service.in`, `launchd/telegram-relay.plist.in` | user-space install and guided setup; systemd unit and launchd agent templates |
 | `scripts/install-voice.sh` | optional voice setup: venv, model, and the `relay.env` lines |
 | `skills/setup/SKILL.md` | setup guide for an agent to follow |
 | `commands/tg-reply.md`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` | Claude Code plugin wrapper |

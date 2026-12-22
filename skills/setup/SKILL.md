@@ -8,8 +8,24 @@ description: Set up the Telegram relay so the user can message their terminal ag
 The relay lets one Telegram user talk to one agent session running in a tmux pane.
 Messages from Telegram are typed into that pane. Replies are sent back with `tg-reply`.
 
-Follow the steps in order. Stop and ask the user when a step needs them: creating the
-bot, reading their own Telegram id, or choosing an option. Never print or store the bot token
+**Prefer the guided setup.** Ask the user to create the bot (step 1 below), start their agent
+in a tmux pane, and then run this in their own terminal, from the checkout:
+
+```sh
+./install.sh --setup
+```
+
+It asks for the token without showing it, lets them pick the agent's tmux pane, pairs their
+Telegram account with a one-time code sent to the bot (only while the allowlist is empty), links
+`tg-reply` into `~/.local/bin`, starts the service (systemd on Linux, launchd on macOS), sends a
+"Relay connected" test message, and offers to add the reply rule to the agent's `CLAUDE.md` or
+`AGENTS.md`. Do not run it for them: it reads the token from the keyboard. Afterwards, do steps 7
+(voice) and 8 (two-step verification) with them, then the test in step 10.
+On native Windows, tell them to use WSL2; `install.sh` prints the steps.
+
+Use the manual steps below only if the guided setup cannot run. Follow them in order. Stop and
+ask the user when a step needs them: creating the bot, reading their own Telegram id, or choosing
+an option. Never print or store the bot token
 in a file in the repo, in a log, or in chat.
 
 **Warnings to give the user before step 1:**
@@ -91,7 +107,8 @@ cd <the checkout>
 
 `install.sh` needs Bun. If it reports that Bun is missing, the user installs it with
 `curl -fsSL https://bun.sh/install | bash`, opens a new shell, and runs the script again.
-On macOS the script does not install a service. It prints how to run the relay in a terminal.
+On macOS the script installs and loads a launchd agent instead; its log is
+`~/Library/Logs/telegram-relay.log`.
 
 Check it: `systemctl --user status telegram-relay` and `journalctl --user -u telegram-relay -n 20`.
 The log should show `profile:` and `relay started`. It must not show the token.
@@ -111,7 +128,8 @@ Ask the user which option they want. Set `VOICE_BACKEND` in `relay.env` to match
   `systemctl --user edit telegram-relay`, add the two lines `[Service]` and
   `Environment=<NAME>=<the key>` (where `<NAME>` is the value of `VOICE_API_KEY_ENV`), save, then
   `chmod 600 ~/.config/systemd/user/telegram-relay.service.d/override.conf`. The drop-in survives
-  re-running `install.sh`. On macOS, export the variable in the shell that runs the relay.
+  re-running `install.sh`. On macOS, run `launchctl setenv <NAME> <the key>` and then
+  `./install.sh --now`; this lasts until the user logs out.
 
 Restart the relay after changing voice settings.
 
@@ -125,8 +143,9 @@ the token. Confirm they have done it before continuing.
 
 Add the snippet from `docs/agents-md-snippet.md` to the agent's instructions file: `AGENTS.md`,
 or `CLAUDE.md` for Claude Code. Messages that start with `[telegram]` are answered with `tg-reply`.
-`tg-reply` is not on `PATH`, so in the copy you add, replace each `tg-reply` command with the
-absolute path of `bin/tg-reply` in this checkout, for example
+If `tg-reply` is not on `PATH` (the guided setup links it into `~/.local/bin`), either link it
+with `ln -s <the checkout>/bin/tg-reply ~/.local/bin/tg-reply`, or, in the copy you add, replace
+each `tg-reply` command with the absolute path of `bin/tg-reply` in this checkout, for example
 `/home/me/telegram-agent-relay/bin/tg-reply "the build passed"`.
 
 ## 10. Run a two-way test

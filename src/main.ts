@@ -6,14 +6,13 @@
 
 import { readAllowlist } from "./allowlist.ts";
 import { cleanupOldFiles } from "./attachments.ts";
-import { readFileSync } from "node:fs";
 import { loadConfig, redact, type Config } from "./config.ts";
 import { FirstmateInbox, NoInbox, type Inbox } from "./inbox.ts";
 import { configProblem, requireSessionTarget } from "./config.ts";
 import { handleUpdate, VOICE_TIMEOUT_MS, type RelayDeps } from "./relay.ts";
 import { profileByName } from "./profiles.ts";
 import { FirstmateSession, type PrimarySession } from "./session.ts";
-import { StateStore, processAlive } from "./state.ts";
+import { StateStore, pluginPollerAlive, processAlive } from "./state.ts";
 import { BotApi, TelegramError } from "./telegram.ts";
 import { runTmux, TmuxSession } from "./tmux.ts";
 import { selectVoice } from "./voice/select.ts";
@@ -28,17 +27,6 @@ function envInt(env: NodeJS.ProcessEnv, name: string, fallback: number): number 
   if (raw === undefined || raw === "") return fallback;
   const n = Number.parseInt(raw, 10);
   return Number.isSafeInteger(n) && n >= 0 ? n : fallback;
-}
-
-/** True when the Claude Code Telegram plugin's poller is alive. It would consume the same updates. */
-function pluginPollerAlive(pidFile: string): number | null {
-  let pid: number;
-  try {
-    pid = Number.parseInt(readFileSync(pidFile, "utf8").trim(), 10);
-  } catch {
-    return null;
-  }
-  return Number.isSafeInteger(pid) && pid > 0 && processAlive(pid) ? pid : null;
 }
 
 /**
