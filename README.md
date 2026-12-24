@@ -81,7 +81,7 @@ optional and only adds a setup skill and a `/tg-reply` command.
 ### 1. Get the code
 
 ```sh
-git clone https://github.com/sylergy-zubair/telegram-agent-relay.git ~/telegram-relay
+git clone https://github.com/azubair313/telegram-agent-relay.git ~/telegram-relay
 cd ~/telegram-relay
 ```
 
@@ -138,7 +138,7 @@ see [Voice notes](#voice-notes).
 From Claude Code:
 
 ```
-/plugin marketplace add sylergy-zubair/telegram-agent-relay
+/plugin marketplace add azubair313/telegram-agent-relay
 /plugin install telegram-relay@telegram-agent-relay
 ```
 
