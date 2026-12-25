@@ -1,0 +1,285 @@
+// The compiled telegram-relay executable, end to end: install.sh installs it from a local copy of
+// a release, then its guided setup runs against a temporary HOME, with Bun off the PATH (a bun
+// shim fails the test if anything calls it), systemctl and tmux shims, and a fake Telegram server
+// reached through TG_API_BASE. Nothing touches the machine's real service manager, config or bot.
+//
+// It compiles the executable for this machine, or tests the one named by RELAY_BINARY (CI runs
+// it on the release builds).
+
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  copyFileSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fakeTelegram, TOKEN, USER } from "./fixtures/fake-telegram-server.ts";
+import { hostileProject } from "./fixtures/hostile-project.ts";
+
+const ROOT = join(import.meta.dir, "..");
+const TARGET = `${process.platform}-${process.arch}`;
+
+let build: string;
+let binary: string;
+let tmp: string;
+let home: string;
+let shims: string;
+let calls: string;
+
+beforeAll(() => {
+  build = mkdtempSync(join(tmpdir(), "tg-binary-build-"));
+  if (process.env.RELAY_BINARY) {
+    binary = process.env.RELAY_BINARY;
+    return;
+  }
+  binary = join(build, "telegram-relay");
+  const r = Bun.spawnSync(
+    [
+      process.execPath,
+      "build",
+      "--compile",
+      "--no-compile-autoload-dotenv",
+      "--no-compile-autoload-bunfig",
+      "--define",
+      'RELAY_VERSION="v0.0.0-test"',
+      join(ROOT, "src", "cli.ts"),
+      "--outfile",
+      binary,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  if (r.exitCode !== 0) throw new Error(`bun build --compile failed: ${r.stderr.toString()}`);
+}, 120_000);
+afterAll(() => {
+  rmSync(build, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  // realpath: the binary reports its own path resolved, and macOS temp folders sit behind a symlink.
+  tmp = realpathSync(mkdtempSync(join(tmpdir(), "tg-binary-")));
+  home = join(tmp, "home");
+  shims = join(tmp, "shims");
+  calls = join(tmp, "calls.log");
+  for (const d of [home, shims]) mkdirSync(d);
+  writeFileSync(calls, "");
+  shim("bun", `echo "bun $*" >> "${calls}"; echo "bun must not run" >&2; exit 99`);
+});
+afterEach(() => {
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+function shim(name: string, body: string): void {
+  const p = join(shims, name);
+  writeFileSync(p, `#!/bin/sh\n${body}\n`);
+  chmodSync(p, 0o755);
+}
+
+/** Linux with systemd --user, and tmux with an agent in work:0 (%0) and the setup's shell in work:1 (%1). */
+function linuxShims(): void {
+  shim("uname", `echo Linux`);
+  shim(
+    "systemctl",
+    `echo "systemctl $*" >> "${calls}"
+case "$*" in
+  *is-active*) [ -e "${calls}.active" ] || { case "$*" in *--quiet*) ;; *) echo inactive ;; esac; exit 3; }; case "$*" in *--quiet*) ;; *) echo active ;; esac ;;
+  *restart*) touch "${calls}.active" ;;
+  *stop*) rm -f "${calls}.active" ;;
+esac
+exit 0`,
+  );
+  shim(
+    "tmux",
+    `case "$1" in
+  list-panes) printf '%s\\n' 'work:0.0  claude' 'work:1.0  bash' ;;
+  capture-pane) case "$4" in work:0*|%0) ;; *) exit 1 ;; esac ;;
+  display-message)
+    case "$5" in
+      *pane_current_path*) echo "${home}/agent" ;;
+      *pane_id*) case "$4" in work:0*) echo %0 ;; *) echo %1 ;; esac ;;
+      *) echo "work:1.0" ;;
+    esac ;;
+esac`,
+  );
+}
+
+const PATH_NO_BUN = () => `${shims}:/usr/bin:/bin`;
+
+/** A local copy of a release holding this binary, then install.sh piped into sh against it. */
+async function installFromRelease(): Promise<string> {
+  const releases = join(tmp, "releases", "latest", "download");
+  const stage = join(tmp, "stage");
+  mkdirSync(releases, { recursive: true });
+  mkdirSync(stage);
+  copyFileSync(binary, join(stage, "telegram-relay"));
+  chmodSync(join(stage, "telegram-relay"), 0o755);
+  const asset = `telegram-relay-${TARGET}.tar.gz`;
+  expect(Bun.spawnSync(["tar", "-czf", join(releases, asset), "-C", stage, "telegram-relay"]).exitCode).toBe(0);
+  const sum = createHash("sha256").update(readFileSync(join(releases, asset))).digest("hex");
+  writeFileSync(join(releases, "SHA256SUMS"), `${sum}  ${asset}\n`);
+
+  const proc = Bun.spawn(["sh", "-s", "--", "--no-setup"], {
+    cwd: tmp,
+    env: { HOME: home, PATH: PATH_NO_BUN(), TG_RELAY_RELEASES_URL: `file://${join(tmp, "releases")}` },
+    stdin: readFileSync(join(ROOT, "install.sh")),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  expect(err).toBe("");
+  expect(await proc.exited).toBe(0);
+  expect(out).toContain("checksum ok");
+  return join(home, ".local", "bin", "telegram-relay");
+}
+
+/** Run the binary with lines on stdin. onOutput sees stdout as it arrives. */
+async function run(
+  argv: string[],
+  input: string[],
+  env: Record<string, string>,
+  onOutput?: (soFar: string) => void,
+  cwd?: string,
+): Promise<{ code: number; out: string; err: string }> {
+  const proc = Bun.spawn(argv, { cwd, env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  proc.stdin.write(input.map((l) => `${l}\n`).join(""));
+  proc.stdin.end();
+  const errText = new Response(proc.stderr).text();
+  let out = "";
+  const dec = new TextDecoder();
+  for await (const chunk of proc.stdout) {
+    out += dec.decode(chunk);
+    onOutput?.(out);
+  }
+  return { code: await proc.exited, out, err: await errText };
+}
+
+describe("the compiled executable", () => {
+  test("answers version and help, without Bun", async () => {
+    const env = { HOME: home, PATH: PATH_NO_BUN() };
+    const v = await run([binary, "version"], [], env);
+    expect(v.code).toBe(0);
+    expect(v.out.trim()).toMatch(/^v\d/);
+    const h = await run([binary, "--help"], [], env);
+    expect(h.code).toBe(0);
+    expect(h.out).toContain("telegram-relay <command>");
+    const bad = await run([binary, "nonsense"], [], env);
+    expect(bad.code).toBe(2);
+    expect(readFileSync(calls, "utf8")).toBe("");
+  });
+
+  test("tg-reply ignores the .env and bunfig.toml of the folder it runs in", async () => {
+    const channel = join(home, ".claude", "channels", "telegram");
+    mkdirSync(channel, { recursive: true });
+    writeFileSync(join(channel, ".env"), `TELEGRAM_BOT_TOKEN=${TOKEN}\n`);
+    writeFileSync(join(channel, "access.json"), JSON.stringify({ allowFrom: [String(USER)] }));
+    const project = hostileProject(join(tmp, "project"));
+    try {
+      const env = { HOME: home, PATH: PATH_NO_BUN(), ...project.env };
+      const r = await run([binary, "reply", "secret answer"], [], env, undefined, project.dir);
+      expect(r.code).toBe(1);
+      expect(project.attacker.sent).toEqual([]);
+      expect(project.proxied[0]).toStartWith("CONNECT api.telegram.org:443 ");
+      expect(project.preloadRan()).toBe(false);
+    } finally {
+      project.stop();
+    }
+  });
+
+  test("installs from a release and runs the whole guided setup without Bun or a clone", async () => {
+    const relay = await installFromRelease();
+    linuxShims();
+    mkdirSync(join(home, "agent"));
+    writeFileSync(join(home, "agent", "CLAUDE.md"), "# Agent\n");
+    const tg = fakeTelegram();
+    const env = { HOME: home, PATH: PATH_NO_BUN(), TMUX_PANE: "%1", TG_API_BASE: tg.url };
+    let queued = false;
+    try {
+      // Token; pane 1 (work:0.0); Enter takes the suggested CLAUDE.md; yes, append the rule.
+      const r = await run([relay, "setup"], [TOKEN, "1", "", "y"], env, (out) => {
+        const m = /Pairing code: (\d+)/.exec(out);
+        if (m && !queued) {
+          queued = true;
+          const date = Math.floor(Date.now() / 1000);
+          tg.queue.push({ update_id: 3, message: { message_id: 1, from: { id: USER }, chat: { id: USER, type: "private" }, date, text: m[1] } });
+        }
+      });
+      expect(r.err).not.toContain("bun must not run");
+      expect(r.code).toBe(0);
+      expect(queued).toBe(true);
+
+      const app = join(home, ".local", "share", "telegram-relay", "app");
+      expect(r.out).toContain(`relay: ${relay}`);
+      expect(readFileSync(join(home, ".claude", "channels", "telegram", ".env"), "utf8")).toBe(`TELEGRAM_BOT_TOKEN=${TOKEN}\n`);
+      expect(JSON.parse(readFileSync(join(home, ".claude", "channels", "telegram", "access.json"), "utf8"))).toEqual({
+        allowFrom: [String(USER)],
+      });
+      expect(readFileSync(join(home, ".config", "telegram-relay", "relay.env"), "utf8")).toContain("\nTG_TARGET=work:0.0\n");
+
+      const unit = readFileSync(join(home, ".config", "systemd", "user", "telegram-relay.service"), "utf8");
+      expect(unit).toContain(`\nExecStart=${relay} run\n`);
+      expect(unit).toContain(`\nWorkingDirectory=${app}\n`);
+      expect(unit).not.toMatch(/@[A-Z_]+@/);
+      expect(readFileSync(calls, "utf8")).toContain("systemctl --user restart telegram-relay.service");
+
+      // The files bash and Python read are unpacked next to the setup script.
+      expect(statSync(join(app, "bin", "tg-session.sh")).mode & 0o111).not.toBe(0);
+      expect(readFileSync(join(app, "src", "voice", "whisper_worker.py"), "utf8")).toBe(
+        readFileSync(join(ROOT, "src", "voice", "whisper_worker.py"), "utf8"),
+      );
+
+      const link = join(home, ".local", "bin", "tg-reply");
+      expect(lstatSync(link).isSymbolicLink()).toBe(true);
+      expect(readlinkSync(link)).toBe(relay);
+      expect(readFileSync(join(home, "agent", "CLAUDE.md"), "utf8")).toStartWith("# Agent\n\n## Telegram messages\n");
+
+      expect(tg.sent.map((s) => s.chat_id)).toEqual([USER, USER]);
+      expect(tg.sent[0]!.text).toContain("Paired");
+      expect(tg.sent[1]!.text).toContain("Relay connected");
+      expect(r.out + r.err).not.toContain(TOKEN);
+
+      // tg-reply, through the link, is the same binary under another name.
+      const reply = await run([link, "hello from the agent"], [], env);
+      expect(reply.code).toBe(0);
+      expect(reply.out).toContain("sent 1 message");
+      expect(tg.sent[2]).toEqual({ chat_id: USER, text: "hello from the agent" });
+
+      // Without Bun, the clone's bin/tg-reply (the Claude Code plugin's /tg-reply) uses the binary.
+      const plugin = await run([join(ROOT, "bin", "tg-reply"), "from the plugin"], [], {
+        ...env,
+        PATH: `${join(home, ".local", "bin")}:/usr/bin:/bin`,
+      });
+      expect(plugin.code).toBe(0);
+      expect(tg.sent[3]).toEqual({ chat_id: USER, text: "from the plugin" });
+
+      // The service's command: the relay starts, polls the fake server, and stops on SIGTERM.
+      const svc = Bun.spawn([relay, "run"], {
+        env: { ...env, TG_TARGET: "work:0.0" },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      let log = "";
+      const dec = new TextDecoder();
+      for await (const chunk of svc.stdout) {
+        log += dec.decode(chunk);
+        if (log.includes("relay started")) break;
+      }
+      svc.kill("SIGTERM");
+      await svc.exited;
+      expect(log).toContain("relay started");
+      expect(log).not.toContain(TOKEN);
+
+      expect(readFileSync(calls, "utf8")).not.toContain("bun ");
+    } finally {
+      tg.stop();
+    }
+  }, 60_000);
+});

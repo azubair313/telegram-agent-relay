@@ -7,12 +7,13 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { appDir } from "../app-files.ts";
 import { VoiceError, type VoiceBackend } from "./types.ts";
 
 /** The user-space venv that scripts/install-voice.sh creates. */
 export const WHISPER_VENV = join(homedir(), ".local", "share", "telegram-relay", "whisper-venv");
 export const WHISPER_PYTHON = join(WHISPER_VENV, "bin", "python");
-export const WORKER_SCRIPT = join(import.meta.dir, "whisper_worker.py");
+export const WORKER_SCRIPT = join(appDir(), "src", "voice", "whisper_worker.py");
 
 const MODEL_NAME = /^[A-Za-z0-9._-]+$/;
 

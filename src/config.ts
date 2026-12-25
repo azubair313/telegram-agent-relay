@@ -4,7 +4,10 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { appDir } from "./app-files.ts";
 import { PROFILE_CHOICES, PROFILE_NAMES } from "./profiles.ts";
+
+const TELEGRAM_API = "https://api.telegram.org";
 
 export interface Config {
   /** Bot token. Never log it; use redact() on any text that may contain it. */
@@ -31,6 +34,16 @@ export interface Config {
   pluginPidFile: string;
   /** This project's bin/tg-session.sh helper, used only with the firstmate extra. */
   sessionHelper: string;
+  /** Bot API server: always api.telegram.org outside the tests. */
+  apiBase: string;
+}
+
+/** api.telegram.org. TG_API_BASE exists for the tests only, to reach a fake server; it is not a user setting. */
+export function apiBaseFrom(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.TG_API_BASE?.trim();
+  if (!raw) return TELEGRAM_API;
+  if (!/^https?:\/\/[^\s/]+(\/[^\s]*)?$/.test(raw)) throw new Error(`TG_API_BASE "${raw}" is not an http or https URL`);
+  return raw.replace(/\/+$/, "");
 }
 
 /** Read TELEGRAM_BOT_TOKEN from a KEY=VALUE env file. Returns "" when absent. */
@@ -113,6 +126,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     stateDir,
     filesDir: join(stateDir, "files"),
     pluginPidFile: env.TG_PLUGIN_PID_FILE || join(channelDir, "bot.pid"),
-    sessionHelper: join(import.meta.dir, "..", "bin", "tg-session.sh"),
+    sessionHelper: join(appDir(env), "bin", "tg-session.sh"),
+    apiBase: apiBaseFrom(env),
   };
 }

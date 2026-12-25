@@ -9,27 +9,35 @@ The relay lets one Telegram user talk to one agent session running in a tmux pan
 Messages from Telegram are typed into that pane. Replies are sent back with `tg-reply`.
 
 **Prefer the guided setup.** Ask the user to create the bot (step 1 below), start their agent
-in a tmux pane, and then run this in their own terminal, from the checkout:
+in a tmux pane, and then run this in their own terminal:
 
 ```sh
-./install.sh --setup
+curl -fsSL https://raw.githubusercontent.com/azubair313/telegram-agent-relay/main/install.sh | sh
 ```
 
-It asks for the token without showing it, asks which tmux pane runs the agent (not the pane the
+It needs neither Bun nor a clone: it downloads the `telegram-relay` executable for their OS and
+CPU from the latest GitHub release, checks its SHA-256 checksum, puts it in `~/.local/bin`, and
+starts the guided setup. If `telegram-relay` is already installed, the setup alone is
+`telegram-relay setup`. From a clone of this repository, `./install.sh --setup` runs the same setup
+with Bun instead.
+
+The setup asks for the token without showing it, asks which tmux pane runs the agent (not the pane the
 setup runs in), pairs their Telegram account with a one-time code sent to the bot (only while the
 allowlist is empty), links `tg-reply` into `~/.local/bin`, starts the service (systemd on Linux,
 launchd on macOS), sends a "Relay connected" test message, and offers to add the reply rule to the
 agent's `CLAUDE.md` or `AGENTS.md`. Do not run it for them: it reads the token from the keyboard.
 Afterwards, do steps 7 (voice) and 8 (two-step verification) with them, then the test in step 10.
 On native Windows, tell them to use WSL2; `install.sh` prints the steps.
+In the steps below, `telegram-relay install --now` and `telegram-relay voice` are the executable's
+forms of a clone's `./install.sh --now` and `scripts/install-voice.sh`.
 
 Use the manual steps below only if the guided setup cannot run. Follow them in order. Stop and
 ask the user when a step needs them: creating the bot, reading their own Telegram id, or choosing
 an option. Never print, copy or store the bot token: not in chat, a file, a log or a commit.
 
-**Check the requirements first:** Bun 1.4 or later (`bun --version`), tmux (`tmux -V`), and an
-OS the relay supports: Linux with `systemd --user`, macOS, or WSL2 with systemd on Windows. Native
-Windows is not supported.
+**Check the requirements first:** tmux (`tmux -V`), and an OS the relay supports: Linux with
+`systemd --user`, macOS, or WSL2 with systemd on Windows. Native Windows is not supported. Bun 1.4
+or later (`bun --version`) is needed only for an install from a clone.
 
 **Warnings to give the user before step 1:**
 
@@ -63,14 +71,10 @@ Do not use a group chat id. Group ids are negative and are never admitted.
 
 ## 3. Write the config
 
-Ask the user where they cloned this repo, then from that checkout:
-
-```sh
-mkdir -p ~/.config/telegram-relay
-cp -n relay.env.example ~/.config/telegram-relay/relay.env
-```
-
-`cp -n` keeps an existing `relay.env`. If the user already has one, edit it in place.
+Write the config template with `telegram-relay install` (or `./install.sh` from a clone). It writes
+`~/.config/telegram-relay/relay.env` from `relay.env.example` and never overwrites an existing one;
+if the user already has one, edit it in place. Get the executable first, if needed, with the
+one-line installer above, ending in `| sh -s -- --no-setup` instead of `| sh`.
 
 Create the access file for the Claude Telegram channel with the user's id. Its
 content is exactly:
@@ -105,13 +109,13 @@ to start while that plugin's `bot.pid` process is alive, and says so.
 ## 6. Install the service
 
 ```sh
-cd <the checkout>
-./install.sh --now
+telegram-relay install --now
 ```
 
-`install.sh` needs Bun. If it reports that Bun is missing, the user installs it with
-`curl -fsSL https://bun.sh/install | bash`, opens a new shell, and runs the script again.
-On macOS the script installs and loads a launchd agent instead of a systemd unit.
+From a clone, run `./install.sh --now` in the checkout instead. That needs Bun; if it reports
+that Bun is missing, the user installs it with `curl -fsSL https://bun.sh/install | bash`, opens a
+new shell, and runs the script again. On macOS either one installs and loads a launchd agent
+instead of a systemd unit.
 
 Check it: `systemctl --user status telegram-relay` and `journalctl --user -u telegram-relay -n 20`,
 or on macOS `tail -n 20 ~/Library/Logs/telegram-relay.log`.
@@ -123,7 +127,7 @@ Ask the user which option they want. Set `VOICE_BACKEND` in `relay.env` to match
 
 - `none`: no voice notes. This is the default.
 - `whisper-local`: transcribed on this machine. Run
-  `scripts/install-voice.sh --backend whisper-local --model small` (or `medium`, which is slower
+  `telegram-relay voice --backend whisper-local --model small` (or `medium`, which is slower
   and better for less common languages). Audio stays on the machine.
 - `openai-compatible`: a cloud service with the user's own key. Set `VOICE_API_BASE`,
   `VOICE_API_MODEL`, and `VOICE_API_KEY_ENV`, which names the environment variable holding the key.
@@ -132,8 +136,8 @@ Ask the user which option they want. Set `VOICE_BACKEND` in `relay.env` to match
   `systemctl --user edit telegram-relay`, add the two lines `[Service]` and
   `Environment=<NAME>=<the key>` (where `<NAME>` is the value of `VOICE_API_KEY_ENV`), save, then
   `chmod 600 ~/.config/systemd/user/telegram-relay.service.d/override.conf`. The drop-in survives
-  re-running `install.sh`. On macOS, run `launchctl setenv <NAME> <the key>` and then
-  `./install.sh --now`; this lasts until the user logs out.
+  re-running the setup. On macOS, run `launchctl setenv <NAME> <the key>` and then
+  `telegram-relay install --now`; this lasts until the user logs out.
 
 Restart the relay after changing voice settings.
 
@@ -148,9 +152,10 @@ the token. Confirm they have done it before continuing.
 Add the snippet from `docs/agents-md-snippet.md` to the agent's instructions file: `AGENTS.md`,
 or `CLAUDE.md` for Claude Code. Messages that start with `[telegram]` are answered with `tg-reply`.
 If `tg-reply` is not on `PATH` (the guided setup links it into `~/.local/bin`), either link it
-with `ln -s <the checkout>/bin/tg-reply ~/.local/bin/tg-reply`, or, in the copy you add, replace
-each `tg-reply` command with the absolute path of `bin/tg-reply` in this checkout, for example
-`/home/me/telegram-agent-relay/bin/tg-reply "the build passed"`.
+with `ln -s ~/.local/bin/telegram-relay ~/.local/bin/tg-reply` (or, for a clone,
+`ln -s <the checkout>/bin/tg-reply ~/.local/bin/tg-reply`), or, in the copy you add, replace each
+`tg-reply` command with `~/.local/bin/telegram-relay reply`, for example
+`~/.local/bin/telegram-relay reply "the build passed"`.
 
 ## 10. Run a two-way test
 
@@ -160,7 +165,7 @@ each `tg-reply` command with the absolute path of `bin/tg-reply` in this checkou
 4. Ask the user to send a voice note if voice is on. The reply shows `Heard: ...`.
 
 If step 2 fails, check the log and the target. If step 3 fails, check that the agent has the
-rule from step 9 and that `tg-reply` runs (`bin/tg-reply "test"` in the checkout).
+rule from step 9 and that `tg-reply` runs (`tg-reply "test"`).
 
 Finish by telling the user what was set up: the target, the profile, the voice choice, and where
 `relay.env` lives.

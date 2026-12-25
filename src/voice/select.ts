@@ -46,7 +46,9 @@ export function selectVoice(
       if (!existsSync(python)) {
         return {
           ok: false,
-          reason: "whisper-local is not installed: run scripts/install-voice.sh --backend whisper-local",
+          reason:
+            "whisper-local is not installed: run telegram-relay voice --backend whisper-local" +
+            " (from a source install: scripts/install-voice.sh --backend whisper-local)",
           label,
         };
       }

@@ -2,7 +2,7 @@ import { describe, expect, test, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { configProblem, loadConfig, requireSessionTarget } from "../src/config.ts";
+import { apiBaseFrom, configProblem, loadConfig, requireSessionTarget } from "../src/config.ts";
 
 let dir: string;
 let envFile: string;
@@ -88,5 +88,22 @@ describe("config keys", () => {
       expect(configProblem(cfg)).toMatch(/TG_SCREEN_STABLE_MS/);
     }
     expect(loadConfig({ ...base(), TG_TARGET: "x:0" }).stableMs).toBe(1500);
+  });
+});
+
+describe("TG_API_BASE", () => {
+  test("defaults to api.telegram.org, and a blank value means the default", () => {
+    expect(loadConfig(base()).apiBase).toBe("https://api.telegram.org");
+    expect(apiBaseFrom({ TG_API_BASE: " " })).toBe("https://api.telegram.org");
+  });
+
+  test("points the tests at a fake server, without a trailing slash", () => {
+    expect(loadConfig({ ...base(), TG_API_BASE: "http://127.0.0.1:8081/" }).apiBase).toBe("http://127.0.0.1:8081");
+  });
+
+  test("anything but an http or https URL is refused", () => {
+    for (const bad of ["file:///etc/passwd", "api.telegram.org", "https://", "https://a b"]) {
+      expect(() => apiBaseFrom({ TG_API_BASE: bad })).toThrow(/is not an http or https URL/);
+    }
   });
 });
