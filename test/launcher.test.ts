@@ -36,6 +36,8 @@ interface FakePane {
  */
 class FakeTmux {
   sessions = new Map<string, FakePane>();
+  /** The folder the last session was started in. */
+  startedIn: string | undefined;
   /** The session option that marks the agent's pane. */
   agents = new Map<string, string>();
   /** Commands that exit as soon as they start. */
@@ -57,7 +59,7 @@ class FakeTmux {
     return m ? this.sessions.get(m[1]!) : undefined;
   }
 
-  run: TmuxRunner = async (args) => {
+  run: TmuxRunner = async (args, cwd) => {
     this.calls.push(args);
     const ok = (stdout = ""): TmuxResult => ({ code: 0, stdout, stderr: "" });
     const t = args[args.indexOf("-t") + 1] ?? "";
@@ -70,6 +72,7 @@ class FakeTmux {
         const run = args.slice(args.indexOf("--") + 1);
         const pane = this.start(name, run.slice(run.indexOf("tgrelay") + 2));
         this.agents.delete(name);
+        this.startedIn = cwd;
         if (this.failing) this.sessions.delete(name);
         return ok(`${pane.id} ${pane.pid}\n`);
       }
@@ -149,7 +152,7 @@ describe("launcher: starting and reusing a session", () => {
     expect(r).toEqual({ session: "tgrelay-claude", profile: "claude-code", reused: false });
     const start = tmux.calls.find((c) => c[0] === "new-session")!;
     expect(start.slice(0, 4)).toEqual(["new-session", "-d", "-s", "tgrelay-claude"]);
-    expect(start[start.indexOf("-c") + 1]).toBe("/work/project");
+    expect(tmux.startedIn).toBe("/work/project");
     expect(tmux.sessions.get("tgrelay-claude")!.command).toEqual(["claude", "--resume"]);
     const file = launcherRecordFile(join(dir, "state"));
     expect(readLauncherRecord(file)).toEqual({ session: "tgrelay-claude", profile: "claude-code" });
@@ -412,7 +415,7 @@ describe.skipIf(!hasTmux)("tgrelay with real tmux", () => {
     const tmux = realTmux(dir);
     await tmux(["new-session", "-d", "-s", "other", "--", "sleep", "60"]);
     await tmux(["set-environment", "-g", "STALE_KEY", "old"]);
-    const project = join(dir, "project");
+    const project = join(dir, "C#Projects a#{x}b #[y] ##z;");
     mkdirSync(project);
     writeFileSync(join(project, ".env"), `PROJ_SECRET=leak\nTG_STATE_DIR=${dir}/wrong\n`);
     const program = probe(join(dir, "a b"), "agentx");
@@ -432,6 +435,14 @@ describe.skipIf(!hasTmux)("tgrelay with real tmux", () => {
     // Without arguments, the program's path still does not go through a shell.
     await tmux(["kill-session", "-t", "=tgrelay-agentx"]);
     expect((await tgrelay(dir, [program], {}, project)).err).toContain("in tmux session tgrelay-agentx");
+
+    // Restarted in a new window of a session that is still open, the agent starts in the caller's folder too.
+    const agent = (await tmux(["display-message", "-p", "-t", "=tgrelay-agentx:", "#{pane_id}"])).stdout.trim();
+    await tmux(["new-window", "-t", "=tgrelay-agentx:", "--", "sleep", "60"]);
+    await tmux(["kill-pane", "-t", agent]);
+    rmSync(join(dir, "a b", "args"));
+    expect((await tgrelay(dir, [program], {}, project)).err).toContain("started");
+    expect(readFileSync(join(dir, "a b", "args"), "utf8")).toBe(`${project}\n`);
     await tmux(["kill-session", "-t", "=tgrelay-agentx"]);
   }, 20_000);
 

@@ -119,10 +119,10 @@ async function startAgent(session: string, command: string[], d: LaunchDeps): Pr
   writeFileSync(envFile, d.environment, { mode: 0o600 });
   const open = (await d.tmux(["has-session", "-t", `=${session}`])).code === 0;
   const where = open ? ["new-window", "-t", `=${session}:`] : ["new-session", "-d", "-s", session];
-  const r = await d.tmux([
-    ...where, "-P", "-F", "#{pane_id} #{pane_pid}", "-c", d.cwd,
-    "--", "bash", "-c", START_AGENT, "tgrelay", envFile, ...command,
-  ]);
+  const r = await d.tmux(
+    [...where, "-P", "-F", "#{pane_id} #{pane_pid}", "--", "bash", "-c", START_AGENT, "tgrelay", envFile, ...command],
+    d.cwd,
+  );
   if (r.code !== 0) {
     rmSync(envFile, { force: true });
     throw new Error(`tmux could not start session ${session}: ${r.stderr || `exit ${r.code}`}`);
