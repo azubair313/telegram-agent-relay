@@ -788,7 +788,7 @@ echo "Done. Still up to you:"
 echo "  - Turn on Telegram two-step verification: Settings, Privacy and Security, Two-Step Verification."
 VOICE="$(relay_env_get VOICE_BACKEND)"
 case "$VOICE" in
-  ""|none) echo "  - Optional: choose a voice notes backend (VOICE_BACKEND is ${VOICE:-not set}). See README: Voice notes." ;;
+  ""|none) echo "  - Optional: choose a voice notes backend (VOICE_BACKEND is ${VOICE:-not set}). See https://github.com/azubair313/telegram-agent-relay/blob/main/docs/voice-and-attachments.md" ;;
 esac
 if [ "$TARGET" = launcher ]; then
   echo "Start your agent with tgrelay, for example: tgrelay claude"
