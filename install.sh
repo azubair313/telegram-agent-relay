@@ -1,634 +1,196 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # install.sh - install the Telegram relay for the current user. User space only: no sudo.
 #
+# Without a clone or Bun, in one line:
+#   curl -fsSL https://raw.githubusercontent.com/azubair313/telegram-agent-relay/main/install.sh | sh
+# It downloads the telegram-relay executable for this OS and CPU from the latest GitHub release,
+# checks its SHA-256 checksum, puts it in ~/.local/bin, and starts the guided setup.
+#   ... | sh -s -- --version v0.2.0    install that release instead of the latest
+#   ... | sh -s -- --no-setup          install the executable only; run: telegram-relay setup
+# Builds: macOS (arm64, x64) and Linux (x64, arm64, glibc). Windows: run it inside WSL2.
+#
+# From a clone (contributors), it installs from source with Bun instead:
 #   ./install.sh              install the service and the config template; do not start it
-#                             (macOS: only the config template; --now installs the service)
 #   ./install.sh --now        install the service and start it now
 #   ./install.sh --setup      guided setup: bot token, agent pane, pairing, start, test message
-#
-# Linux with systemd --user: the unit goes to ~/.config/systemd/user/.
-# macOS: a launchd agent goes to ~/Library/LaunchAgents/.
-# Windows: run it inside WSL2. Native Windows (Git Bash, MSYS, Cygwin) is not supported.
-# Bun is required. If it is missing, the script says how to install it and stops.
-# Without --setup the script never writes the bot token. It never overwrites an existing
-# relay.env value without asking.
-set -euo pipefail
+# See scripts/setup.sh. Without --setup it never writes the bot token.
+set -eu
 
-PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CONFIG_DIR="${HOME}/.config/telegram-relay"
-RELAY_ENV="$CONFIG_DIR/relay.env"
-UNIT_DIR="${HOME}/.config/systemd/user"
-UNIT="telegram-relay.service"
-LAUNCHD_LABEL="dev.telegram-relay"
-PLIST_DIR="${HOME}/Library/LaunchAgents"
-PLIST="$PLIST_DIR/$LAUNCHD_LABEL.plist"
-LOG_FILE_MAC="${HOME}/Library/Logs/telegram-relay.log"
-CHANNEL_DIR="${HOME}/.claude/channels/telegram"
+# --- From a clone: the source install ---------------------------------------
+
+# When run as a file inside a clone, hand over to the source install. When piped into sh, $0 is
+# the shell's name, not a file, so this is skipped.
+if [ -f "$0" ]; then
+  here="$(cd "$(dirname "$0")" && pwd)"
+  if [ -f "$here/scripts/setup.sh" ] && [ -f "$here/src/main.ts" ]; then
+    exec bash "$here/scripts/setup.sh" "$@"
+  fi
+fi
+
+# --- From a release: download the executable ----------------------------------
+
+REPO="azubair313/telegram-agent-relay"
+# Tests point this at a local copy of the release layout.
+RELEASES="${TG_RELAY_RELEASES_URL:-https://github.com/$REPO/releases}"
+VERSION="${TG_RELAY_VERSION:-latest}"
 BIN_DIR="${HOME}/.local/bin"
-MODE=install
+SETUP=1
 
 die() {
   echo "install: $*" >&2
   exit 1
 }
 
-case "${1:-}" in
-  "") ;;
-  --now) MODE=now ;;
-  --setup) MODE=setup ;;
-  -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-  *) die "unknown argument: $1" ;;
+usage() {
+  cat <<'MSG'
+usage: install.sh [--version vX.Y.Z] [--no-setup]
+  Downloads telegram-relay for this OS and CPU from the latest GitHub release (or the given one),
+  checks its SHA-256 checksum, puts it in ~/.local/bin, and starts the guided setup.
+  --no-setup installs the executable only; run "telegram-relay setup" later.
+MSG
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --version)
+      [ "$#" -ge 2 ] || die "--version needs a release tag, such as v0.2.0"
+      VERSION="$2"
+      shift 2
+      ;;
+    --version=*) VERSION="${1#--version=}"; shift ;;
+    --no-setup) SETUP=0; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown argument: $1 (this is not a clone, so only --version and --no-setup apply)" ;;
+  esac
+done
+
+case "$VERSION" in
+  latest) ;;
+  v[0-9]*)
+    case "$VERSION" in
+      *[!A-Za-z0-9.+-]*) die "not a release tag: $VERSION" ;;
+    esac
+    ;;
+  *) die "not a release tag: $VERSION (give one such as v0.2.0, or latest)" ;;
 esac
-[ "$#" -le 1 ] || die "give one option at most"
 
-# --- Platform ----------------------------------------------------------------
-
-OS="$(uname -s)"
-case "$OS" in
-  MINGW*|MSYS*|CYGWIN*|Windows*)
-    cat >&2 <<'MSG'
+# The release asset name for this machine: darwin-arm64, darwin-x64, linux-x64 or linux-arm64.
+detect_target() {
+  os="$(uname -s)"
+  arch="$(uname -m)"
+  case "$os" in
+    Linux) os=linux ;;
+    Darwin) os=darwin ;;
+    MINGW*|MSYS*|CYGWIN*|Windows*)
+      cat >&2 <<'MSG'
 install: native Windows is not supported.
   The relay needs tmux and a Unix service manager. Use WSL2 instead:
     1. In PowerShell as administrator: wsl --install   (then restart)
-    2. Open the Ubuntu app, install tmux and Bun there, and clone this repository inside WSL.
+    2. Open the Ubuntu app and install tmux there.
     3. Turn on systemd in WSL: add these lines to /etc/wsl.conf, then run wsl --shutdown
          [boot]
          systemd=true
-    4. Run ./install.sh --setup inside WSL.
+    4. Run this installer again inside WSL.
   Run your agent in tmux inside WSL too, so the relay can reach it.
 MSG
-    exit 1
-    ;;
-esac
-
-is_wsl() {
-  [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/version 2>/dev/null
-}
-
-# systemd, launchd, or none.
-SERVICE_KIND=none
-if [ "$OS" = "Darwin" ]; then
-  SERVICE_KIND=launchd
-elif [ "$OS" = "Linux" ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-  SERVICE_KIND=systemd
-elif [ "$OS" = "Linux" ] && command -v systemctl >/dev/null 2>&1 && ! is_wsl; then
-  # Keep the earlier behaviour on Linux: systemctl present means systemd --user is used.
-  SERVICE_KIND=systemd
-fi
-
-if is_wsl && [ "$SERVICE_KIND" = none ]; then
-  cat <<'MSG'
-WSL note: systemd is not running in this WSL distribution, so the service cannot be installed.
-  Turn it on: add these lines to /etc/wsl.conf (it needs sudo), then run wsl --shutdown from
-  Windows and open WSL again:
-    [boot]
-    systemd=true
-MSG
-fi
-
-# --- Bun ---------------------------------------------------------------------
-
-find_bun() {
-  BUN="$(command -v bun || true)"
-  [ -n "$BUN" ] || BUN="${HOME}/.bun/bin/bun"
-  if [ ! -x "$BUN" ]; then
-    cat >&2 <<MSG
-install: bun is not installed.
-  Install it in user space, then run this script again:
-    curl -fsSL https://bun.sh/install | bash
-  Then open a new shell, or run: export PATH="\$HOME/.bun/bin:\$PATH"
-MSG
-    exit 1
-  fi
-  echo "bun: $BUN ($("$BUN" --version))"
-}
-
-# --- Service: systemd --user -------------------------------------------------
-
-sed_escape() {
-  printf '%s' "$1" | sed 's/[&|\\]/\\&/g'
-}
-
-install_systemd_unit() {
-  mkdir -p "$UNIT_DIR"
-  # Render the template with this checkout's path and this machine's bun.
-  sed -e "s|@PROJECT_DIR@|$(sed_escape "$PROJECT_DIR")|" -e "s|@BUN@|$(sed_escape "$BUN")|" \
-    "$PROJECT_DIR/systemd/telegram-relay.service.in" > "$UNIT_DIR/$UNIT"
-  chmod 0644 "$UNIT_DIR/$UNIT"
-  systemctl --user daemon-reload
-  echo "service: installed $UNIT_DIR/$UNIT"
-}
-
-# --- Service: launchd (macOS) ------------------------------------------------
-
-xml_escape() {
-  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
-}
-
-install_launchd_agent() {
-  mkdir -p "$PLIST_DIR" "$(dirname "$LOG_FILE_MAC")"
-  sed -e "s|@PROJECT_DIR@|$(sed_escape "$(xml_escape "$PROJECT_DIR")")|" \
-      -e "s|@BUN@|$(sed_escape "$(xml_escape "$BUN")")|" \
-      -e "s|@HOME@|$(sed_escape "$(xml_escape "$HOME")")|g" \
-      -e "s|@LABEL@|$LAUNCHD_LABEL|" \
-    "$PROJECT_DIR/launchd/telegram-relay.plist.in" > "$PLIST"
-  chmod 0644 "$PLIST"
-  echo "service: installed $PLIST"
-}
-
-launchd_domain() {
-  echo "gui/$(id -u)"
-}
-
-# Unload the agent and wait until it is gone.
-stop_launchd_agent() {
-  # bootout fails when the agent is not loaded; that is fine.
-  launchctl bootout "$(launchd_domain)/$LAUNCHD_LABEL" >/dev/null 2>&1 || true
-  for _ in $(seq 1 40); do
-    launchctl print "$(launchd_domain)/$LAUNCHD_LABEL" >/dev/null 2>&1 || return 0
-    sleep 0.5
-  done
-  echo "service: launchd did not unload $LAUNCHD_LABEL in time" >&2
-  return 1
-}
-
-start_launchd_agent() {
-  stop_launchd_agent || return 1
-  launchctl enable "$(launchd_domain)/$LAUNCHD_LABEL" >/dev/null 2>&1 || true
-  launchctl bootstrap "$(launchd_domain)" "$PLIST"
-}
-
-# --- Service: common ---------------------------------------------------------
-
-install_service() {
-  case "$SERVICE_KIND" in
-    systemd) install_systemd_unit ;;
-    launchd) install_launchd_agent ;;
-  esac
-}
-
-start_service() {
-  case "$SERVICE_KIND" in
-    systemd)
-      systemctl --user enable "$UNIT" >/dev/null 2>&1 || systemctl --user enable "$UNIT" || return 1
-      systemctl --user restart "$UNIT"
+      exit 1
       ;;
-    launchd) start_launchd_agent ;;
+    *) die "no build for $os. Builds exist for macOS and Linux; or install from source (see the README)." ;;
   esac
-}
-
-stop_service() {
-  case "$SERVICE_KIND" in
-    systemd) systemctl --user stop "$UNIT" ;;
-    launchd) stop_launchd_agent ;;
+  case "$arch" in
+    x86_64|amd64) arch=x64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) die "no build for the $arch CPU on $os. Builds exist for x64 and arm64; or install from source (see the README)." ;;
   esac
+  # A shell under Rosetta reports x86_64 on Apple silicon; the native build is the right one.
+  if [ "$os" = darwin ] && [ "$arch" = x64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
+    arch=arm64
+  fi
+  # The Linux builds need glibc. Alpine and other musl systems cannot run them.
+  if [ "$os" = linux ] && ldd --version 2>&1 | grep -qi musl; then
+    die "this Linux uses musl libc, and the builds need glibc. Install from source instead (see the README)."
+  fi
+  echo "$os-$arch"
 }
 
-service_running() {
-  local info
-  case "$SERVICE_KIND" in
-    systemd) systemctl --user is-active --quiet "$UNIT" 2>/dev/null ;;
-    launchd)
-      info="$(launchctl print "$(launchd_domain)/$LAUNCHD_LABEL" 2>/dev/null)" || return 1
-      [[ "$info" == *"state = running"* ]]
-      ;;
-    *) return 1 ;;
-  esac
-}
-
-# True unless the service is fully stopped: also while it waits to be restarted after an exit.
-service_active() {
-  local state
-  case "$SERVICE_KIND" in
-    systemd)
-      state="$(systemctl --user is-active "$UNIT" 2>/dev/null)" || true
-      case "$state" in active|activating|reloading|deactivating) return 0 ;; *) return 1 ;; esac
-      ;;
-    launchd) launchctl print "$(launchd_domain)/$LAUNCHD_LABEL" >/dev/null 2>&1 ;;
-    *) return 1 ;;
-  esac
-}
-
-print_run_yourself() {
-  cat <<MSG
-No service manager found (no systemd --user, not macOS), so the service is not installed.
-  Run the relay in a terminal or tmux window instead:
-    set -a; . "$RELAY_ENV"; set +a
-    cd "$PROJECT_DIR" && "$BUN" run src/main.ts
-MSG
-}
-
-print_logs_hint() {
-  case "$SERVICE_KIND" in
-    systemd) echo "  logs: journalctl --user -u $UNIT -n 50" ;;
-    launchd) echo "  logs: $LOG_FILE_MAC" ;;
-  esac
-}
-
-write_config_template() {
-  mkdir -p "$CONFIG_DIR"
-  if [ ! -e "$RELAY_ENV" ]; then
-    cp "$PROJECT_DIR/relay.env.example" "$RELAY_ENV"
-    echo "config: wrote $RELAY_ENV from the template; edit it before starting"
+asset_url() {
+  if [ "$VERSION" = latest ]; then
+    echo "$RELEASES/latest/download/$1"
   else
-    echo "config: $RELAY_ENV already exists; left as it is"
+    echo "$RELEASES/download/$VERSION/$1"
   fi
 }
 
-find_bun
-
-# --- Plain install -----------------------------------------------------------
-
-if [ "$MODE" != setup ]; then
-  write_config_template
-  if [ "$SERVICE_KIND" = none ]; then
-    print_run_yourself
-    exit 0
-  fi
-  if [ "$MODE" = now ]; then
-    install_service
-    start_service
-    case "$SERVICE_KIND" in
-      systemd) echo "service: enabled and started. Check it with: systemctl --user status $UNIT" ;;
-      launchd) echo "service: loaded and started. Logs: $LOG_FILE_MAC" ;;
-    esac
-  elif [ "$SERVICE_KIND" = launchd ]; then
-    echo "service: nothing installed or started, because macOS would start an installed agent at login. After editing relay.env, run:"
-    echo "  ./install.sh --now"
+# fetch URL FILE
+fetch() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --proto-redir =https --retry 2 -o "$2" "$1"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O "$2" "$1"
   else
-    install_service
-    echo "service: not started. After editing relay.env, run:"
-    echo "  systemctl --user enable --now $UNIT"
+    die "neither curl nor wget is installed"
   fi
-  exit 0
-fi
-
-# --- Guided setup (--setup) --------------------------------------------------
-
-# Read one answer from stdin. Fails when input has ended, so a closed stdin never loops.
-ask() {
-  local prompt="$1" reply
-  printf '%s' "$prompt" >&2
-  IFS= read -r reply || die "input ended; run ./install.sh --setup in a terminal"
-  printf '%s' "$reply"
 }
 
-# yes_no "question" default(y|n): true on yes.
-yes_no() {
-  local q="$1" def="$2" hint reply
-  if [ "$def" = y ]; then hint="[Y/n]"; else hint="[y/N]"; fi
-  reply="$(ask "$q $hint ")" || exit 1
-  [ -n "$reply" ] || reply="$def"
-  case "$reply" in y|Y|yes|YES|Yes) return 0 ;; *) return 1 ;; esac
-}
-
-# The value relay.env gives KEY, read in a clean environment so this shell's variables do not leak in.
-relay_env_get() {
-  [ -f "$RELAY_ENV" ] || return 0
-  env -i HOME="$HOME" PATH="/usr/bin:/bin" bash -c 'set -a; . "$1" >/dev/null 2>&1; printf "%s" "${!2:-}"' _ "$RELAY_ENV" "$1"
-}
-
-# True when relay.env sets KEY to an empty value. The relay does not read the old key then.
-relay_env_blank() {
-  [ -f "$RELAY_ENV" ] || return 1
-  env -i HOME="$HOME" PATH="/usr/bin:/bin" bash -c 'set -a; . "$1" >/dev/null 2>&1; [ -z "${!2-unset}" ]' _ "$RELAY_ENV" "$1"
-}
-
-# Run a command with relay.env loaded, as the service would see it.
-with_relay_env() {
-  ( set -a; [ ! -f "$RELAY_ENV" ] || . "$RELAY_ENV"; set +a; "$@" )
-}
-
-# Set KEY=VALUE in relay.env: replace the last KEY= line, which is the one in effect, or append one. Keeps the file's mode.
-relay_env_set() {
-  local key="$1" value="$2" tmp
-  tmp="$(mktemp "$CONFIG_DIR/.relay.env.XXXXXX")"
-  if grep -q "^[[:blank:]]*${key}=" "$RELAY_ENV"; then
-    awk -v k="$key" -v v="$value" '
-      NR == FNR { if ($0 ~ "^[ \t]*" k "=") last = FNR; next }
-      FNR == last { print k "=" v; next }
-      { print }' "$RELAY_ENV" "$RELAY_ENV" > "$tmp"
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{ print $1 }'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{ print $1 }'
   else
-    cat "$RELAY_ENV" > "$tmp"
-    [ ! -s "$tmp" ] || [ -z "$(tail -c1 "$tmp")" ] || printf '\n' >> "$tmp"
-    printf '%s=%s\n' "$key" "$value" >> "$tmp"
-  fi
-  cat "$tmp" > "$RELAY_ENV"
-  rm -f "$tmp"
-}
-
-echo
-echo "Guided setup for the Telegram relay. Press Ctrl-C at any time to stop."
-echo "Before you start: create a bot with @BotFather in Telegram (/newbot) and have its token ready."
-echo
-
-# 1. Refuse while the Claude Code Telegram plugin's poller runs: it would read the same messages.
-PLUGIN_PID_FILE="$(relay_env_get TG_PLUGIN_PID_FILE)"
-PLUGIN_PID_FILE="${PLUGIN_PID_FILE:-$CHANNEL_DIR/bot.pid}"
-if [ -r "$PLUGIN_PID_FILE" ]; then
-  plugin_pid="$(tr -dc '0-9' < "$PLUGIN_PID_FILE")"
-  if [ -n "$plugin_pid" ] && kill -0 "$plugin_pid" 2>/dev/null; then
-    die "the Claude Code Telegram plugin poller is running (pid $plugin_pid) and would read the same messages. Disable that plugin or stop it, then run the setup again."
-  fi
-fi
-
-write_config_template
-
-# 2. Bot token, read hidden, checked with Telegram, then saved with mode 600.
-TOKEN_FILE="$(relay_env_get TG_ENV_FILE)"
-TOKEN_FILE="${TOKEN_FILE:-$CHANNEL_DIR/.env}"
-token_saved() {
-  [ -f "$TOKEN_FILE" ] && grep -Eq '^[[:space:]]*TELEGRAM_BOT_TOKEN[[:space:]]*=[[:space:]]*[^[:space:]]' "$TOKEN_FILE"
-}
-# The bot id of the saved token: the digits before the colon. Empty when no token is saved.
-saved_bot_id() {
-  token_saved || return 0
-  awk -F= '/^[ \t]*TELEGRAM_BOT_TOKEN[ \t]*=/ && !done { v = $2; gsub(/[ \t"\047]/, "", v); sub(/:.*/, "", v); print v; done = 1 }' "$TOKEN_FILE"
-}
-
-# Stop the relay and remove its saved offset, which belongs to the old bot.
-forget_offset() {
-  local state_dir pid
-  state_dir="$(relay_env_get TG_STATE_DIR)"
-  state_dir="${state_dir:-$HOME/.local/state/telegram-relay}"
-  if service_active; then
-    stop_service
-    echo "service: stopped, because the bot changed; the setup starts it again"
-  fi
-  if [ -r "$state_dir/relay.pid" ]; then
-    pid="$(tr -dc '0-9' < "$state_dir/relay.pid")"
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      die "the relay is running (pid $pid) with the old bot. Stop it, then run the setup again."
-    fi
-  fi
-  rm -f "$state_dir/offset.txt"
-}
-
-BOT_NAME=""
-if token_saved && yes_no "A bot token is already saved in $TOKEN_FILE. Keep it?" y; then
-  BOT_NAME="$(TG_ENV_FILE="$TOKEN_FILE" with_relay_env "$BUN" run "$PROJECT_DIR/src/setup.ts" check-token </dev/null)" \
-    || die "Telegram did not accept the saved token. Run the setup again and enter a new one."
-  echo "token: kept; it belongs to $BOT_NAME"
-else
-  tries=0
-  while :; do
-    tries=$((tries + 1))
-    [ "$tries" -le 3 ] || die "no valid token after 3 tries"
-    printf 'Bot token from BotFather (hidden as you type): ' >&2
-    IFS= read -rs TOKEN || die "input ended; run ./install.sh --setup in a terminal"
-    echo >&2
-    if ! printf '%s' "$TOKEN" | grep -Eq '^[0-9]+:[A-Za-z0-9_-]{20,}$'; then
-      echo "That does not look like a bot token (digits, a colon, then letters, digits, _ and -)." >&2
-      continue
-    fi
-    if BOT_NAME="$(TG_SETUP_TOKEN="$TOKEN" with_relay_env "$BUN" run "$PROJECT_DIR/src/setup.ts" check-token </dev/null)"; then
-      break
-    fi
-  done
-  if [ "$(saved_bot_id)" != "${TOKEN%%:*}" ]; then
-    forget_offset
-  fi
-  if [ ! -d "$(dirname "$TOKEN_FILE")" ]; then
-    mkdir -p "$(dirname "$TOKEN_FILE")"
-    chmod 700 "$(dirname "$TOKEN_FILE")"
-  fi
-  tmp="$(mktemp "$(dirname "$TOKEN_FILE")/.env.XXXXXX")"
-  chmod 600 "$tmp"
-  { [ ! -f "$TOKEN_FILE" ] || grep -Ev '^[[:space:]]*TELEGRAM_BOT_TOKEN[[:space:]]*=' "$TOKEN_FILE" || true
-    printf 'TELEGRAM_BOT_TOKEN=%s\n' "$TOKEN"; } > "$tmp"
-  mv "$tmp" "$TOKEN_FILE"
-  chmod 600 "$TOKEN_FILE"
-  unset TOKEN
-  echo "token: saved to $TOKEN_FILE (mode 600); it belongs to $BOT_NAME"
-fi
-
-# 3. The agent's tmux pane.
-CURRENT_TARGET="$(relay_env_get TG_TARGET)"
-[ -n "$CURRENT_TARGET" ] || CURRENT_TARGET="$(relay_env_get FM_SUPERVISOR_TARGET)"
-BACKEND="$(relay_env_get TG_BACKEND)"
-[ -n "$BACKEND" ] || BACKEND="$(relay_env_get FM_SUPERVISOR_BACKEND)"
-BACKEND="${BACKEND:-tmux}"
-if relay_env_blank TG_BACKEND; then
-  relay_env_set TG_BACKEND "$BACKEND"
-  echo "config: set TG_BACKEND=$BACKEND in $RELAY_ENV; it was empty"
-fi
-AGENT_COMMANDS="$("$BUN" run "$PROJECT_DIR/src/setup.ts" agent-commands </dev/null)"
-HERE_PANE=""
-PANES=()
-AGENT_PANES=()
-if command -v tmux >/dev/null 2>&1; then
-  if [ -n "${TMUX_PANE:-}" ]; then
-    HERE_PANE="$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null || true)"
-  fi
-  while IFS= read -r line; do
-    [ -n "$line" ] && PANES+=("$line")
-  done < <(tmux list-panes -a -F '#{session_name}:#{window_index}.#{pane_index}  #{pane_current_command}' 2>/dev/null || true)
-fi
-echo
-if [ "${#PANES[@]}" -gt 0 ]; then
-  echo "tmux panes:"
-  i=0
-  for line in "${PANES[@]}"; do
-    i=$((i + 1))
-    mark=""
-    if [ "${line%%  *}" = "$HERE_PANE" ]; then
-      mark="  (this pane - setup shell)"
-    elif grep -qxF -- "${line#*  }" <<<"$AGENT_COMMANDS"; then
-      AGENT_PANES+=("${line%%  *}")
-    fi
-    echo "  $i) $line$mark"
-  done
-else
-  echo "No tmux panes found. Start your agent in tmux first (for example: tmux new -s work), or type the target."
-fi
-DEFAULT_TARGET="$CURRENT_TARGET"
-if [ -z "$DEFAULT_TARGET" ] && [ "${#AGENT_PANES[@]}" -eq 1 ]; then
-  DEFAULT_TARGET="${AGENT_PANES[0]}"
-fi
-
-# Check a tmux target and set TARGET_PANE to its pane id. A target tmux cannot find, or the pane
-# this setup runs in, needs an explicit yes.
-target_ok() {
-  TARGET_PANE=""
-  [ "$BACKEND" = tmux ] || return 0
-  if tmux capture-pane -p -t "$1" >/dev/null 2>&1; then
-    TARGET_PANE="$(tmux display-message -p -t "$1" '#{pane_id}' 2>/dev/null || true)"
-  fi
-  if [ -z "$TARGET_PANE" ]; then
-    echo "warning: tmux has no pane $1 now, so the relay cannot reach it." >&2
-    yes_no "Use $1 anyway?" n
-  elif [ "$TARGET_PANE" = "${TMUX_PANE:-}" ]; then
-    echo "warning: $1 is the pane this setup runs in. Telegram messages would be typed into this shell and run as commands." >&2
-    yes_no "Use $1 anyway?" n
+    die "neither sha256sum nor shasum is installed, so the download cannot be checked"
   fi
 }
 
-while :; do
-  if [ -n "$DEFAULT_TARGET" ]; then
-    choice="$(ask "Agent pane: a number from the list, or a tmux target such as work:0 [$DEFAULT_TARGET]: ")"
-  else
-    choice="$(ask "Agent pane: a number from the list, or a tmux target such as work:0: ")"
-  fi
-  if [ -z "$choice" ]; then
-    choice="$DEFAULT_TARGET"
-  elif [[ "$choice" =~ ^[0-9]+$ ]]; then
-    n=0
-    [ "${#choice}" -gt 4 ] || n=$((10#$choice))
-    if [ "$n" -ge 1 ] && [ "$n" -le "${#PANES[@]}" ]; then
-      line="${PANES[$((n - 1))]}"
-      choice="${line%%  *}"
-    elif [ "$BACKEND" = tmux ]; then
-      if ! tmux has-session -t "=$choice" 2>/dev/null; then
-        echo "$choice is not a number in the list, and there is no tmux session with that name." >&2
-        continue
-      fi
-      choice="$choice:"
-    fi
-  fi
-  if ! [[ "$choice" =~ ^[A-Za-z0-9_.:%@+-]+$ ]]; then
-    echo "Give a tmux target made of letters, digits and _ . : % @ + - (rename a session with spaces)." >&2
-    continue
-  fi
-  if [ -n "$CURRENT_TARGET" ] && [ "$choice" != "$CURRENT_TARGET" ] \
-    && ! yes_no "relay.env already targets $CURRENT_TARGET. Change it to $choice?" n; then
-    choice="$CURRENT_TARGET"
-  fi
-  if target_ok "$choice"; then break; fi
-done
-TARGET="$choice"
-if [ "$TARGET" = "$CURRENT_TARGET" ] && ! relay_env_blank TG_TARGET; then
-  echo "config: TG_TARGET stays $TARGET"
-else
-  relay_env_set TG_TARGET "$TARGET"
-  echo "config: set TG_TARGET=$TARGET in $RELAY_ENV"
-fi
+TARGET="$(detect_target)"
+ASSET="telegram-relay-$TARGET.tar.gz"
+echo "install: telegram-relay for $TARGET, release $VERSION"
 
-# 4. tg-reply on PATH, so the reply rule works without a full path.
-echo
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/telegram-relay-install.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+trap 'exit 130' INT TERM
+
+fetch "$(asset_url SHA256SUMS)" "$TMP/SHA256SUMS" || die "could not download SHA256SUMS for release $VERSION"
+fetch "$(asset_url "$ASSET")" "$TMP/$ASSET" || die "could not download $ASSET for release $VERSION"
+
+# Refuse anything that does not match the published checksum.
+want="$(awk -v f="$ASSET" '$2 == f || $2 == "*" f { print $1; exit }' "$TMP/SHA256SUMS" | tr 'A-F' 'a-f')"
+[ -n "$want" ] || die "SHA256SUMS has no checksum for $ASSET; refusing to install"
+got="$(sha256_of "$TMP/$ASSET")"
+[ "$got" = "$want" ] || die "checksum mismatch for $ASSET (expected $want, got $got); refusing to install"
+echo "install: checksum ok"
+
+mkdir "$TMP/x"
+tar -xzf "$TMP/$ASSET" -C "$TMP/x" || die "could not unpack $ASSET"
+[ -f "$TMP/x/telegram-relay" ] || die "$ASSET does not contain telegram-relay"
+
+# Copy next to the old one, then rename over it, so a running relay keeps its file until restart.
 mkdir -p "$BIN_DIR"
-LINK="$BIN_DIR/tg-reply"
-if [ -L "$LINK" ] && [ "$(readlink "$LINK")" = "$PROJECT_DIR/bin/tg-reply" ]; then
-  echo "tg-reply: $LINK already points at this checkout"
-elif [ -e "$LINK" ] || [ -L "$LINK" ]; then
-  echo "tg-reply: $LINK already exists and is not this checkout's tg-reply; left as it is."
-  echo "  Remove it and run the setup again, or call $PROJECT_DIR/bin/tg-reply by its full path."
-else
-  ln -s "$PROJECT_DIR/bin/tg-reply" "$LINK"
-  echo "tg-reply: linked $LINK -> $PROJECT_DIR/bin/tg-reply"
-fi
+cp "$TMP/x/telegram-relay" "$BIN_DIR/.telegram-relay.new.$$"
+chmod 755 "$BIN_DIR/.telegram-relay.new.$$"
+mv -f "$BIN_DIR/.telegram-relay.new.$$" "$BIN_DIR/telegram-relay"
+RELAY="$BIN_DIR/telegram-relay"
+echo "install: installed $RELAY ($("$RELAY" version 2>/dev/null || echo "version unknown"))"
+
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *)
-    echo "tg-reply: warning: $BIN_DIR is not on your PATH, so the agent cannot run tg-reply by name."
-    echo "  Add this line to your shell profile (~/.bashrc or ~/.zshrc), then restart the agent's shell:"
+    echo "install: $BIN_DIR is not on your PATH. Add this line to your shell profile (~/.bashrc or"
+    echo "  ~/.zshrc), then open a new shell:"
     echo "    export PATH=\"\$HOME/.local/bin:\$PATH\""
     ;;
 esac
 
-# 5. Pairing, only while nobody is on the allowlist.
-echo
-ALLOWED="$(with_relay_env "$BUN" run "$PROJECT_DIR/src/setup.ts" allowed </dev/null)" || die "could not read the allowlist"
-if [ "$ALLOWED" -gt 0 ]; then
-  echo "pairing: off; the allowlist already admits $ALLOWED user(s)"
+rm -rf "$TMP"
+trap - EXIT
+
+# The guided setup reads the keyboard. Piped into sh, stdin is this script, so use the terminal.
+if [ "$SETUP" = 0 ]; then
+  echo "install: next, run the guided setup in your terminal: $RELAY setup"
+elif [ -t 0 ]; then
+  exec "$RELAY" setup
+elif (exec </dev/tty) 2>/dev/null; then
+  exec "$RELAY" setup </dev/tty
 else
-  if service_active; then
-    yes_no "The relay service is on and would read the pairing code. Stop it for pairing?" y \
-      || die "pairing needs the relay stopped; run the setup again when it can be stopped"
-    stop_service
-  fi
-  echo "pairing: nobody is on the allowlist yet, so the first user pairs with a one-time code."
-  rc=0
-  with_relay_env "$BUN" run "$PROJECT_DIR/src/setup.ts" pair </dev/null || rc=$?
-  case "$rc" in
-    0|3) ;;
-    *) die "pairing did not finish. Run ./install.sh --setup again for a new code." ;;
-  esac
+  echo "install: no terminal to ask questions in. Run the guided setup in your terminal: $RELAY setup"
 fi
-
-# 6. Install and start the service.
-echo
-STARTED=0
-if [ "$SERVICE_KIND" = none ]; then
-  print_run_yourself
-else
-  install_service
-  if start_service; then
-    for _ in 1 2 3 4 5; do
-      sleep 1
-      if service_running; then STARTED=1; break; fi
-    done
-  fi
-  if [ "$STARTED" -eq 1 ]; then
-    echo "service: running"
-  else
-    echo "service: did not start."
-    print_logs_hint
-  fi
-fi
-
-# 7. Test message.
-if [ "$STARTED" -eq 1 ]; then
-  if with_relay_env "$PROJECT_DIR/bin/tg-reply" "Relay connected. Messages you send here now go to the agent in tmux pane $TARGET." </dev/null >/dev/null; then
-    echo "test: sent \"Relay connected\" to your Telegram chat"
-  else
-    echo "test: the test message could not be sent; see the error above."
-  fi
-fi
-
-# 8. The reply rule for the agent.
-echo
-SNIPPET="$PROJECT_DIR/docs/agents-md-snippet.md"
-SNIPPET_MARK="$(head -n 1 "$SNIPPET")"
-SUGGEST=""
-PANE_DIR=""
-if [ -n "$TARGET_PANE" ]; then
-  PANE_DIR="$(tmux display-message -p -t "$TARGET_PANE" '#{pane_current_path}' 2>/dev/null || true)"
-fi
-if [ -n "$PANE_DIR" ]; then
-  for name in CLAUDE.md AGENTS.md; do
-    if [ -f "$PANE_DIR/$name" ]; then SUGGEST="$PANE_DIR/$name"; break; fi
-  done
-fi
-# Append the rule to a file, after a blank line when the file has text.
-append_rule() {
-  local gap=""
-  mkdir -p "$(dirname "$1")" || return 1
-  if [ -s "$1" ]; then
-    gap=$'\n'
-    [ -z "$(tail -c1 "$1")" ] || gap=$'\n\n'
-  fi
-  { printf '%s' "$gap" && cat "$SNIPPET"; } >> "$1"
-}
-
-echo "The agent needs a rule telling it to answer [telegram] messages with tg-reply."
-while :; do
-  if [ -n "$SUGGEST" ]; then
-    doc="$(ask "Add it to which CLAUDE.md or AGENTS.md? Give a path, '-' to skip [$SUGGEST]: ")"
-    [ -n "$doc" ] || doc="$SUGGEST"
-  else
-    doc="$(ask "Add it to which CLAUDE.md or AGENTS.md? Give a path, or press Enter to skip: ")"
-  fi
-  [ "$doc" != "-" ] || doc=""
-  case "$doc" in "~"|"~"/*) doc="$HOME${doc#"~"}" ;; esac
-  [ -d "$doc" ] || break
-  echo "$doc is a directory. Give the file, for example ${doc%/}/CLAUDE.md." >&2
-done
-if [ -z "$doc" ]; then
-  echo "rule: skipped. Copy $SNIPPET into the agent's CLAUDE.md or AGENTS.md yourself."
-elif [ -f "$doc" ] && grep -qxF "$SNIPPET_MARK" "$doc"; then
-  echo "rule: $doc already has it"
-elif yes_no "Append $SNIPPET to $doc?" n && append_rule "$doc"; then
-  echo "rule: appended to $doc"
-else
-  echo "rule: skipped. Copy $SNIPPET into the agent's CLAUDE.md or AGENTS.md yourself."
-fi
-
-echo
-echo "Done. Still up to you:"
-echo "  - Turn on Telegram two-step verification: Settings, Privacy and Security, Two-Step Verification."
-VOICE="$(relay_env_get VOICE_BACKEND)"
-case "$VOICE" in
-  ""|none) echo "  - Optional: choose a voice notes backend (VOICE_BACKEND is ${VOICE:-not set}). See README: Voice notes." ;;
-esac
-echo "Send 'hello' to $BOT_NAME; it should appear in tmux pane $TARGET as '[telegram] hello'."
-print_logs_hint

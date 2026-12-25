@@ -13,4 +13,10 @@ done
 HERE="$(cd -P "$(dirname "$SRC")/.." && pwd)"
 BUN="$(command -v bun || true)"
 [ -n "$BUN" ] || BUN="$HOME/.bun/bin/bun"
+# Without Bun, use the installed telegram-relay binary (the one-line install), if there is one.
+if [ ! -x "$BUN" ]; then
+  RELAY="$(command -v telegram-relay || true)"
+  [ -n "$RELAY" ] || RELAY="$HOME/.local/bin/telegram-relay"
+  if [ -x "$RELAY" ]; then exec "$RELAY" reply "$@"; fi
+fi
 exec "$BUN" run "$HERE/src/reply.ts" -- "$@"

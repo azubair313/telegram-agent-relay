@@ -1,4 +1,5 @@
-// Helpers for the guided setup, `./install.sh --setup`. The relay service never runs these.
+// Helpers for the guided setup, `./install.sh --setup` or `telegram-relay setup`. The relay
+// service never runs these. The binary runs them as `telegram-relay helper <command>`.
 //
 //   bun run src/setup.ts check-token   check the token with Telegram and print the bot's @username. The
 //                                      token comes from TG_SETUP_TOKEN, else from the token file.
@@ -13,7 +14,7 @@
 
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { loadConfig, readTokenFromEnvFile, redact } from "./config.ts";
+import { apiBaseFrom, loadConfig, readTokenFromEnvFile, redact } from "./config.ts";
 import {
   allowedCount,
   newPairingCode,
@@ -107,7 +108,7 @@ async function checkToken(): Promise<number> {
     return 1;
   }
   try {
-    const me = await new BotApi(token).getMe();
+    const me = await new BotApi(token, apiBaseFrom(env)).getMe();
     console.log(me.username ? `@${me.username}` : `bot ${me.id}`);
     return 0;
   } catch (err) {
@@ -140,7 +141,7 @@ async function pair(): Promise<number> {
     return 1;
   }
 
-  const api = new BotApi(cfg.token);
+  const api = new BotApi(cfg.token, cfg.apiBase);
   let botName = "your bot";
   try {
     const me = await api.getMe();
@@ -187,7 +188,7 @@ async function pair(): Promise<number> {
   }
 }
 
-async function main(argv: string[]): Promise<number> {
+export async function main(argv: string[]): Promise<number> {
   switch (argv[0]) {
     case "check-token":
       return checkToken();

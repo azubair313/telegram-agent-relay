@@ -44,13 +44,13 @@ export async function sendReply(text: string, d: ReplyDeps): Promise<number> {
   return parts.length;
 }
 
-async function main(argv: string[]): Promise<number> {
+export async function main(argv: string[]): Promise<number> {
   // `bun run src/reply.ts -- <text>` passes the separator through; drop it.
   const args = argv[0] === "--" ? argv.slice(1) : argv;
   const cfg = loadConfig();
   const text = args.length > 0 ? args.join(" ") : await new Response(Bun.stdin.stream()).text();
   try {
-    const api = new BotApi(cfg.token);
+    const api = new BotApi(cfg.token, cfg.apiBase);
     const count = await sendReply(text, {
       api,
       state: new StateStore(cfg.stateDir),

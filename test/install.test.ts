@@ -17,52 +17,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { TgUpdate } from "../src/telegram.ts";
+import { fakeTelegram, OTHER_TOKEN, TOKEN, USER } from "./fixtures/fake-telegram-server.ts";
 
 const ROOT = join(import.meta.dir, "..");
-const TOKEN = "123456789:AAFakeTokenForTestsOnly_abcdefghijk";
-const OTHER_TOKEN = "987654321:AAOtherFakeTokenForTests_abcdefghij";
-const USER = 5150;
 
 let home: string;
 let shims: string;
 let calls: string;
-
-interface FakeTelegram {
-  url: string;
-  sent: { chat_id: number | string; text: string }[];
-  queue: TgUpdate[];
-  stop: () => void;
-}
-
-function fakeTelegram(): FakeTelegram {
-  const fake: FakeTelegram = { url: "", sent: [], queue: [], stop: () => {} };
-  const server = Bun.serve({
-    port: 0,
-    async fetch(req) {
-      const url = new URL(req.url);
-      const [, botPart, method] = url.pathname.split("/");
-      if (!botPart?.startsWith("bot123456789:") && botPart !== `bot${OTHER_TOKEN}`) return Response.json({ ok: false, error_code: 401, description: "Unauthorized" });
-      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
-      if (method === "getMe") return Response.json({ ok: true, result: { id: 1, username: "test_relay_bot" } });
-      if (method === "sendMessage") {
-        fake.sent.push({ chat_id: body.chat_id as number, text: String(body.text) });
-        return Response.json({ ok: true, result: {} });
-      }
-      if (method === "getUpdates") {
-        const offset = Number(body.offset ?? 0);
-        for (let i = 0; i < 20 && fake.queue.length === 0; i++) await Bun.sleep(25);
-        const out = fake.queue.filter((u) => u.update_id >= offset);
-        fake.queue = [];
-        return Response.json({ ok: true, result: out });
-      }
-      return Response.json({ ok: false, error_code: 404, description: "Not Found" });
-    },
-  });
-  fake.url = `http://127.0.0.1:${server.port}`;
-  fake.stop = () => server.stop(true);
-  return fake;
-}
 
 function shim(name: string, body: string): void {
   const p = join(shims, name);

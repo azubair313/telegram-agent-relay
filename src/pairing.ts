@@ -1,11 +1,11 @@
 // Pairing: admit the first Telegram user by a short code instead of a hand-written allowlist.
 //
-// Pairing runs only from the guided setup (`./install.sh --setup`), never from the relay
-// service, and only while the allowlist is empty or missing. The setup shows a random code
-// in the terminal; the user sends it to the bot from a private chat. The first correct code
-// writes that sender's id to access.json and ends pairing. The code is single use, expires
-// after PAIRING_TTL_MS, and a few wrong attempts end pairing. The code is compared in
-// constant time and is never logged.
+// Pairing runs only from the guided setup (`telegram-relay setup` or `./install.sh --setup`),
+// never from the relay service, and only while the allowlist is empty or missing. The setup
+// shows a random code in the terminal; the user sends it to the bot from a private chat. The
+// first correct code writes that sender's id to access.json and ends pairing. The code is
+// single use, expires after PAIRING_TTL_MS, and a few wrong attempts end pairing. The code is
+// compared in constant time and is never logged.
 
 import { createHash, randomInt, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";

@@ -1,0 +1,25 @@
+# Tests on every pull request and push to main. bun test includes test/binary.test.ts, which
+# compiles the telegram-relay executable and runs the one-line installer and the guided setup with
+# it, without Bun on the PATH. The last step checks that every release target still builds.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Tests, with the compiled-binary smoke test
+        run: bun test
+      - name: Build every release target
+        run: scripts/build-release.sh v0.0.0-ci

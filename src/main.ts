@@ -1,8 +1,9 @@
 // The relay service: long-polls Telegram, hands allowlisted messages to the
 // agent session in a tmux pane, and keeps the typing indicator up while the
 // agent works. With the firstmate extra on (TG_FIRSTMATE=on), it also uses
-// firstmate's inbox fallback, /status and pane helpers. Run with `bun run start`,
-// or as the service that install.sh writes (a systemd --user unit, or a launchd agent on macOS).
+// firstmate's inbox fallback, /status and pane helpers. Run with `bun run start` or
+// `telegram-relay run`, or as the service that the setup writes (a systemd --user unit, or a
+// launchd agent on macOS).
 
 import { readAllowlist } from "./allowlist.ts";
 import { cleanupOldFiles } from "./attachments.ts";
@@ -46,7 +47,7 @@ function tmuxSession(cfg: Config, log: (line: string) => void): PrimarySession {
   });
 }
 
-async function main(): Promise<number> {
+export async function main(): Promise<number> {
   let cfg: Config;
   try {
     cfg = loadConfig();
@@ -77,7 +78,7 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  const api = new BotApi(cfg.token);
+  const api = new BotApi(cfg.token, cfg.apiBase);
   const session = cfg.firstmate
     ? new FirstmateSession({
         helper: cfg.sessionHelper,

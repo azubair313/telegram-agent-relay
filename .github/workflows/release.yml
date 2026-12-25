@@ -1,0 +1,96 @@
+# On a v* tag: build the telegram-relay executables for every target, smoke-test them on Linux
+# x64, Linux arm64 and macOS arm64, then publish them with SHA256SUMS and install.sh as the
+# assets of a GitHub release for that tag. install.sh downloads from these assets.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun test
+
+  build:
+    # macOS, so the darwin builds can be signed ad hoc, which Apple silicon requires.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Build every target
+        run: scripts/build-release.sh "$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+          - os: ubuntu-24.04-arm
+          - os: macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist/
+      - name: Install with install.sh from the built assets, as a user would
+        run: |
+          mkdir -p "$RUNNER_TEMP/releases/latest/download" "$RUNNER_TEMP/home"
+          cp dist/* "$RUNNER_TEMP/releases/latest/download/"
+          HOME="$RUNNER_TEMP/home" TG_RELAY_RELEASES_URL="file://$RUNNER_TEMP/releases" \
+            sh -s -- --no-setup < install.sh
+          got="$("$RUNNER_TEMP/home/.local/bin/telegram-relay" version)"
+          [ "$got" = "$GITHUB_REF_NAME" ] || { echo "version is $got, expected $GITHUB_REF_NAME"; exit 1; }
+      - name: Guided setup, tg-reply and the relay, from the built executable
+        run: RELAY_BINARY="$RUNNER_TEMP/home/.local/bin/telegram-relay" bun test test/binary.test.ts
+      - name: The darwin-x64 build starts under Rosetta
+        if: runner.os == 'macOS'
+        run: |
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "::notice::Rosetta is not available on this runner; darwin-x64 was built but not run"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/x64"
+          tar -xzf dist/telegram-relay-darwin-x64.tar.gz -C "$RUNNER_TEMP/x64"
+          arch -x86_64 "$RUNNER_TEMP/x64/telegram-relay" version
+
+  release:
+    needs: [test, build, smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist/
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" dist/* install.sh \
+            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
