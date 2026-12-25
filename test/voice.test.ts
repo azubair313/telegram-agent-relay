@@ -185,7 +185,12 @@ describe("voice choice from relay.env", () => {
   test("whisper-local with no venv says how to install it", () => {
     const v = selectVoice(fmHome, { VOICE_BACKEND: "whisper-local" }, { whisperPython: join(fmHome, "no-such-python") });
     expect(v.ok).toBe(false);
-    if (!v.ok) expect(v.reason).toContain("scripts/install-voice.sh --backend whisper-local");
+    if (!v.ok) {
+      expect(v.reason).toBe(
+        "whisper-local is not installed: run telegram-relay voice --backend whisper-local" +
+          " (from a source install: scripts/install-voice.sh --backend whisper-local)",
+      );
+    }
   });
 
   test("whisper-local defaults to small, auto language, and builds a backend when installed", () => {
