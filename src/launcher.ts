@@ -112,26 +112,36 @@ export interface LaunchResult {
   reused: boolean;
 }
 
+function usable(path: string, mode: number): boolean {
+  try {
+    accessSync(path, mode);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Start the agent in its tmux session. Throws when it does not keep running. */
 async function startAgent(session: string, command: string[], d: LaunchDeps): Promise<void> {
   mkdirSync(d.stateDir, { recursive: true, mode: 0o700 });
   const envFile = resolve(d.stateDir, `launcher-env.${process.pid}`);
-  writeFileSync(envFile, d.environment, { mode: 0o600 });
-  const open = (await d.tmux(["has-session", "-t", `=${session}`])).code === 0;
-  const where = open ? ["new-window", "-t", `=${session}:`] : ["new-session", "-d", "-s", session];
-  const r = await d.tmux(
-    [...where, "-P", "-F", "#{pane_id} #{pane_pid}", "--", "bash", "-c", START_AGENT, "tgrelay", envFile, ...command],
-    d.cwd,
-  );
-  if (r.code !== 0) {
+  try {
+    writeFileSync(envFile, d.environment, { mode: 0o600 });
+    const open = (await d.tmux(["has-session", "-t", `=${session}`])).code === 0;
+    const where = open ? ["new-window", "-t", `=${session}:`] : ["new-session", "-d", "-s", session];
+    const r = await d.tmux(
+      [...where, "-P", "-F", "#{pane_id} #{pane_pid}", "--", "bash", "-c", START_AGENT, "tgrelay", envFile, ...command],
+      d.cwd,
+    );
+    if (r.code !== 0) throw new Error(`tmux could not start session ${session}: ${r.stderr || `exit ${r.code}`}`);
+    await d.tmux(["set-option", "-t", `=${session}:`, AGENT_OPTION, r.stdout.trim()]);
+    await d.sleep(START_CHECK_MS);
+    if ((await agentPane(d.tmux, session)) === null) {
+      throw new Error(`${command[0]} exited immediately. Run the same command without tgrelay to see its output.`);
+    }
+  } catch (err) {
     rmSync(envFile, { force: true });
-    throw new Error(`tmux could not start session ${session}: ${r.stderr || `exit ${r.code}`}`);
-  }
-  await d.tmux(["set-option", "-t", `=${session}:`, AGENT_OPTION, r.stdout.trim()]);
-  await d.sleep(START_CHECK_MS);
-  if ((await agentPane(d.tmux, session)) === null) {
-    rmSync(envFile, { force: true });
-    throw new Error(`${command[0]} exited immediately. Run the same command without tgrelay to see its output.`);
+    throw err;
   }
 }
 
@@ -143,6 +153,9 @@ export async function launch(command: string[], d: LaunchDeps): Promise<LaunchRe
   const profile = profileForCommand(program);
   const reused = (await agentPane(d.tmux, session)) !== null;
   if (!reused) {
+    if (!usable(`${d.cwd}/.`, constants.R_OK | constants.X_OK)) {
+      throw new Error(`cannot start in ${d.cwd}: the folder is missing or cannot be read. Change to another folder and try again.`);
+    }
     if (!d.runnable(program)) throw new Error(`command not found: ${program}`);
     await startAgent(session, command, d);
   }
@@ -209,12 +222,7 @@ Leave the session running with Ctrl-b then d; run the same command again to come
 
 function runnable(program: string, cwd: string): boolean {
   if (!program.includes("/")) return Bun.which(program, { cwd }) !== null;
-  try {
-    accessSync(resolve(cwd, program), constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
+  return usable(resolve(cwd, program), constants.X_OK);
 }
 
 export async function main([cwd = "", ...command]: string[]): Promise<number> {

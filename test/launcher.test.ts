@@ -110,7 +110,7 @@ class FakeTmux {
 }
 
 function deps(tmux: FakeTmux, runnable: (p: string) => boolean = () => true) {
-  return { tmux: tmux.run, cwd: "/work/project", environment: "", stateDir: join(dir, "state"), runnable, sleep: async () => {} };
+  return { tmux: tmux.run, cwd: dir, environment: "", stateDir: join(dir, "state"), runnable, sleep: async () => {} };
 }
 
 function relaySession(tmux: FakeTmux | TmuxRunner, profile: ConstructorParameters<typeof LauncherSession>[0]["profile"] = "auto", log?: (l: string) => void) {
@@ -152,7 +152,7 @@ describe("launcher: starting and reusing a session", () => {
     expect(r).toEqual({ session: "tgrelay-claude", profile: "claude-code", reused: false });
     const start = tmux.calls.find((c) => c[0] === "new-session")!;
     expect(start.slice(0, 4)).toEqual(["new-session", "-d", "-s", "tgrelay-claude"]);
-    expect(tmux.startedIn).toBe("/work/project");
+    expect(tmux.startedIn).toBe(dir);
     expect(tmux.sessions.get("tgrelay-claude")!.command).toEqual(["claude", "--resume"]);
     const file = launcherRecordFile(join(dir, "state"));
     expect(readLauncherRecord(file)).toEqual({ session: "tgrelay-claude", profile: "claude-code" });
@@ -191,6 +191,20 @@ describe("launcher: starting and reusing a session", () => {
     await expect(launch(["codex", "--bad"], deps(tmux))).rejects.toThrow("codex exited immediately");
     expect(readdirSync(join(dir, "state"))).toEqual(["launcher.json"]);
     expect(readLauncherRecord(launcherRecordFile(join(dir, "state")))?.session).toBe("tgrelay-claude");
+  });
+
+  test.each(["has-session", "new-session", "set-option", "list-panes"])("an error thrown by tmux %s leaves no environment file", async (failing) => {
+    const tmux = new FakeTmux();
+    let written = false;
+    const d = deps(tmux);
+    d.tmux = async (args, cwd) => {
+      written ||= existsSync(d.stateDir) && readdirSync(d.stateDir).length > 0;
+      if (written && args[0] === failing) throw new Error("spawn failed");
+      return tmux.run(args, cwd);
+    };
+    await expect(launch(["claude"], d)).rejects.toThrow("spawn failed");
+    expect(written).toBe(true);
+    expect(readdirSync(d.stateDir)).toEqual([]);
   });
 
   test("no command is an error", async () => {
@@ -452,6 +466,20 @@ describe.skipIf(!hasTmux)("tgrelay with real tmux", () => {
     expect(r.err).toContain("tgrelay: ls exited immediately");
     expect(r.err).not.toContain("started ls");
     expect(existsSync(join(dir, ".local", "state", "telegram-relay", "launcher.json"))).toBe(false);
+  }, 20_000);
+
+  test("a start folder that was deleted is reported by name, and starts nothing", async () => {
+    const gone = join(dir, "gone");
+    mkdirSync(gone);
+    const proc = Bun.spawn(["bash", "-c", 'cd "$1" && rmdir "$1" && exec "$2" sleep 60', "sh", gone, join(ROOT, "bin", "tgrelay")], {
+      env: tmuxEnv(dir),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const err = await new Response(proc.stderr).text();
+    expect(await proc.exited).toBe(1);
+    expect(err).toContain(`tgrelay: cannot start in ${gone}: the folder is missing or cannot be read.`);
+    expect(existsSync(join(dir, ".local", "state", "telegram-relay"))).toBe(false);
   }, 20_000);
 
   test.each(["off", "on"])("the relay follows the agent's pane, not another window, and a restart works (remain-on-exit %s)", async (remain) => {
