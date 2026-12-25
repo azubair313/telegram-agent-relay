@@ -16,6 +16,7 @@ import plistTemplate from "../launchd/telegram-relay.plist.in" with { type: "tex
 import relayEnvExample from "../relay.env.example" with { type: "text" };
 import snippet from "../docs/agents-md-snippet.md" with { type: "text" };
 import sessionHelper from "../bin/tg-session.sh" with { type: "text" };
+import launcherScript from "../bin/tgrelay" with { type: "text" };
 import whisperWorker from "./voice/whisper_worker.py" with { type: "text" };
 
 /** Each file's path in the clone's layout, its text and its mode. */
@@ -27,6 +28,7 @@ export const APP_FILES: readonly { path: string; text: string; mode: number }[] 
   { path: "relay.env.example", text: relayEnvExample, mode: 0o644 },
   { path: "docs/agents-md-snippet.md", text: snippet, mode: 0o644 },
   { path: "bin/tg-session.sh", text: sessionHelper, mode: 0o755 },
+  { path: "bin/tgrelay", text: launcherScript, mode: 0o755 },
   { path: "src/voice/whisper_worker.py", text: whisperWorker, mode: 0o644 },
 ];
 

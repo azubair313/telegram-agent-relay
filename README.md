@@ -2,9 +2,13 @@
 
 Message a terminal AI agent from Telegram, and get its replies back.
 
-You send a message to your own Telegram bot. The relay types it into the tmux pane where your
+You send a message to your own Telegram bot. The relay types it into the terminal where your
 agent is running. The agent answers with `tg-reply`, and the answer arrives in your Telegram chat.
 The relay polls Telegram (long polling), so nothing needs to be reachable from the internet.
+
+Start your agent with the launcher, for example `tgrelay claude`, and the relay finds it. You do
+not need to know tmux: the launcher runs the agent in a tmux session for you. If you already use
+tmux, you can point the relay at a pane instead.
 
 ## Setup guide for AI agents
 
@@ -21,15 +25,20 @@ step-by-step procedure is [`skills/setup/SKILL.md`](skills/setup/SKILL.md). Foll
    is `telegram-relay setup` (or `./install.sh --setup` in a clone).
 3. Send the pairing code that the setup shows to the bot, from a private chat.
 4. Turn on Telegram two-step verification.
+5. If they chose the launcher, start the agent in their own terminal with `tgrelay claude` (or
+   another agent command). It opens the agent in that terminal.
 
 **You may do these:**
 
 - Check the requirements: tmux, and either Linux with `systemd --user`, macOS, or WSL2 with systemd
-  on Windows. Native Windows is not supported. Bun is needed only to install from source.
+  on Windows. Native Windows is not supported. If tmux is missing, the guided setup offers to install
+  it. Bun is needed only to install from source.
 - For a source install only: clone the repository, if it is not already there.
-- Help the user pick the tmux pane that runs their agent (`tmux list-panes -a`). The guided setup
-  asks for it and saves it as `TG_TARGET` in `relay.env`. Leave `TG_PROFILE=auto` unless detection
-  fails.
+- Help the user choose how the relay reaches the agent. For a user who does not use tmux, that is
+  the launcher: the setup saves `TG_TARGET=launcher`, and the user starts the agent with
+  `tgrelay claude` (or another agent command). For a tmux user, help them pick the pane that runs
+  the agent (`tmux list-panes -a`); the setup saves it as `TG_TARGET`. Leave `TG_PROFILE=auto`
+  unless detection fails.
 - Restart the relay after any later change to `relay.env`: run `telegram-relay install --now` (or
   `./install.sh --now` in a clone). Until then, it keeps using the old settings.
 - Add the reply rule ([`docs/agents-md-snippet.md`](docs/agents-md-snippet.md)) to `AGENTS.md` or
@@ -48,9 +57,10 @@ step-by-step procedure is [`skills/setup/SKILL.md`](skills/setup/SKILL.md). Foll
 
 - **It is** a small service for one Telegram user. Only that user's messages are accepted; anyone
   else is ignored.
-- **It works with** any agent that runs in a tmux pane. Profiles ship for Claude Code, Codex CLI,
-  Gemini CLI, opencode, Aider and Cursor CLI. Any other terminal agent works in generic mode, which
-  types only once the screen has stopped changing.
+- **It works with** any terminal agent, started with the launcher (`tgrelay <command>`) or running
+  in a tmux pane. Profiles ship for Claude Code, Codex CLI, Gemini CLI, opencode, Aider and Cursor
+  CLI. Any other terminal agent works in generic mode, which types only once the screen has stopped
+  changing.
 - **It does not work with** agents that run only in a desktop or IDE window. The relay types into
   tmux panes, so an agent with no pane cannot receive input.
 - **Optional:** the firstmate extra (`TG_FIRSTMATE=on`) adds firstmate's inbox fallback, its
@@ -60,7 +70,8 @@ step-by-step procedure is [`skills/setup/SKILL.md`](skills/setup/SKILL.md). Foll
 
 - Linux with `systemd --user`, or macOS (a launchd agent). On Windows, use WSL2 with systemd
   turned on; native Windows is not supported (see [Windows](#windows)).
-- tmux, with your agent running in a pane.
+- tmux. The guided setup offers to install it if it is missing (see [tmux](#tmux)). You do not
+  need to know how to use it: the launcher runs your agent in tmux for you.
 - A Telegram account and a bot token from BotFather.
 - Optional, for voice notes: a local Whisper install (no sudo), or a cloud speech service with your
   own key, or AWS Bedrock with the firstmate extra.
@@ -88,7 +99,8 @@ optional and only adds a setup skill and a `/tg-reply` command.
 ### 1. Create the bot (by hand)
 
 In Telegram, open a chat with `@BotFather`, send `/newbot`, choose a name and a username ending in
-`bot`, and copy the token. Start your agent in a tmux pane too, so the setup can offer it.
+`bot`, and copy the token. If you use tmux and want the relay to reach a pane that already runs
+your agent, start the agent there now, so the setup can offer it.
 
 ### 2. Install and run the guided setup
 
@@ -112,24 +124,33 @@ Options go after `sh -s --`: `--version v0.2.0` installs that release instead of
 `curl -fsSL .../install.sh | sh -s -- --version v0.2.0`. Run the same line again to update; then run
 `telegram-relay install --now` to restart the relay on the new version.
 
-The guided setup runs in user space, with no sudo, and it:
+The guided setup runs in user space, with no sudo unless you agree to install tmux with it, and it:
 
 1. Stops if the Claude Code Telegram plugin's poller is running. Telegram allows one poller per bot
    token, so disable that plugin first.
 2. Asks for the bot token without showing it, checks it with Telegram, and saves it to
    `~/.claude/channels/telegram/.env` with mode 600. If a token is already saved, it offers to keep it.
    If you switch to a different bot, it stops the relay and clears the old bot's message position.
-3. Lists your tmux panes, asks which one runs your agent, and saves your choice as `TG_TARGET` in
-   `~/.config/telegram-relay/relay.env`. On a new install, a pane is the default only when it is the
-   one pane running a known agent. It asks you to confirm a pane that tmux cannot find, or the pane
-   the setup itself runs in, and before it changes a value that is already set.
-4. Links `tg-reply` into `~/.local/bin`, so the agent can run it by name. It warns you if
-   `~/.local/bin` is not on your `PATH`, and it never replaces a different `tg-reply` already there.
-5. Pairs your Telegram account, if nobody is on the allowlist yet. It shows a 6-digit code; send
+3. If tmux is missing, shows the command that installs it and asks before it runs it. See
+   [tmux](#tmux).
+4. Asks how the relay reaches your agent, and saves the answer as `TG_TARGET` in
+   `~/.config/telegram-relay/relay.env`:
+   - `L`, the launcher (`TG_TARGET=launcher`): you start your agent with `tgrelay claude` (or any
+     agent command), and the relay follows it. See [The launcher](#the-launcher).
+   - A tmux pane from the list, or a tmux target such as `work:0`, if you already run your agent in
+     tmux.
+
+   On a new install, the default is the one pane running a known agent, or the launcher when no pane
+   runs one. It asks you to confirm a pane that tmux cannot find, or the pane the setup itself runs
+   in, and before it changes a value that is already set.
+5. Links `tg-reply` and `tgrelay` into `~/.local/bin`, so you and the agent can run them by name. It
+   warns you if `~/.local/bin` is not on your `PATH`, and it never replaces a different command
+   already there.
+6. Pairs your Telegram account, if nobody is on the allowlist yet. It shows a 6-digit code; send
    that code to your bot from a private chat. See [Pairing](#pairing).
-6. Installs and starts the service (systemd on Linux, launchd on macOS) and sends "Relay connected"
+7. Installs and starts the service (systemd on Linux, launchd on macOS) and sends "Relay connected"
    to your Telegram chat.
-7. Offers to add the reply rule ([`docs/agents-md-snippet.md`](docs/agents-md-snippet.md)) to the
+8. Offers to add the reply rule ([`docs/agents-md-snippet.md`](docs/agents-md-snippet.md)) to the
    agent's `CLAUDE.md` or `AGENTS.md`. It appends only after you say yes, and never twice.
 
 You can run `telegram-relay setup` again at any time; it keeps what is already set unless you change
@@ -141,7 +162,13 @@ it. The executable keeps the setup's files (service templates, the reply rule an
 In Telegram, go to Settings, Privacy and Security, Two-Step Verification. A stolen Telegram account
 can message the bot, so do this before you rely on the relay.
 
-Then send `hello` from Telegram. Your agent's pane should show a line that starts with
+If you chose the launcher, start your agent now, from the folder you want it to work in:
+
+```sh
+tgrelay claude
+```
+
+Then send `hello` from Telegram. Your agent should show a line that starts with
 `[telegram] hello`. Ask the agent to reply; the reply should arrive in Telegram. For voice notes,
 see [Voice notes](#voice-notes).
 
@@ -175,6 +202,51 @@ runs from this checkout; moving it later means running the setup again. If Bun i
 setup prints the install command and stops. `./install.sh` and `./install.sh --now` work like
 `telegram-relay install` and `telegram-relay install --now`.
 
+### The launcher
+
+`tgrelay` starts your agent and points the relay at it, so you never pick a pane:
+
+```sh
+tgrelay claude              # or: tgrelay codex, tgrelay gemini, tgrelay aider --model x, ...
+```
+
+- It starts the command in its own tmux session, named `tgrelay-<program>` (for example
+  `tgrelay-claude`), in the current folder, and opens it in your terminal.
+- The agent gets your terminal's environment variables, also when tmux was already running.
+- If the agent is already running in that session, it opens the session instead of starting a second
+  agent.
+- It records the session's name in the relay's state folder (`launcher.json`). With
+  `TG_TARGET=launcher`, the relay reads that record for every message and finds the agent's
+  pane in the session of that name, so after you quit the agent and run `tgrelay claude` again,
+  messages reach the new agent. You do not run the setup again or restart the relay.
+- It sets the agent profile from the program's name: `claude`, `codex`, `gemini`, `opencode`,
+  `aider` and `cursor-agent` get their own profile; any other command gets `generic`. A
+  `TG_PROFILE` other than `auto` in `relay.env` overrides it.
+- The relay follows the session started or opened last with `tgrelay`. If you run two agents, the
+  one you opened last gets your messages.
+- To leave the agent running and get your terminal back, press `Ctrl-b`, then `d`. Run the same
+  `tgrelay` command again to come back. Quitting the agent ends its session, unless you opened
+  other tmux windows in it.
+- When the agent is not running, the relay answers in Telegram that the session is not reachable.
+
+`tgrelay` warns you when `relay.env` targets a pane instead of the launcher. To switch to the
+launcher, run `telegram-relay setup` (or `./install.sh --setup` in a clone) and choose `L`, or set
+`TG_TARGET=launcher` and restart the relay.
+
+### tmux
+
+The relay types into the agent through tmux, so tmux must be installed. The guided setup checks,
+and when it is missing, shows the command and asks before it runs it:
+
+- macOS: `brew install tmux`, when Homebrew is installed. Otherwise it tells you to install Homebrew
+  first.
+- Linux: the system package manager, for example
+  `sudo apt-get update && sudo apt-get install -y tmux`. It also knows `dnf`, `yum`, `pacman`,
+  `zypper` and `apk`. As a normal user this runs through `sudo`, which may ask for your password.
+
+It never installs anything without a yes. `telegram-relay install` (or plain `./install.sh`)
+only prints the command.
+
 ### Pairing
 
 Pairing replaces looking up your Telegram id and writing the allowlist by hand.
@@ -200,8 +272,9 @@ steps. Use WSL2, where the Linux build runs:
 1. In PowerShell as administrator, run `wsl --install`, then restart.
 2. In WSL, turn on systemd: add `[boot]` and `systemd=true` on two lines to `/etc/wsl.conf`, then run
    `wsl --shutdown` from Windows and open WSL again. The setup reminds you if systemd is off.
-3. Install tmux inside WSL, then run the one-line installer there (see [Install](#install)).
-4. Run your agent in tmux inside WSL too.
+3. Run the one-line installer inside WSL (see [Install](#install)). Its guided setup offers to install
+   tmux.
+4. Run your agent inside WSL too, for example with `tgrelay claude`.
 
 ## Manual setup (fallback)
 
@@ -227,11 +300,15 @@ ask your agent to follow the guide in [`skills/setup/SKILL.md`](skills/setup/SKI
    one). On Linux it also installs the service, but does not start it; on macOS, step 9 installs it.
    It never writes your bot token.
 6. **Write the config.** Edit `~/.config/telegram-relay/relay.env`.
-   Set `TG_TARGET` to your agent's pane. Find it with `tmux list-panes -a`; it looks like `work:0`.
-   Leave `TG_PROFILE=auto` unless detection fails. See [Configuration](#configuration).
-7. **Choose the target session.** Start your agent in that tmux pane. With `TG_PROFILE=auto`, the
-   profile is detected on the first message where the agent is recognised, and kept until the relay
-   restarts. If you change the agent or the pane, restart the relay.
+   Set `TG_TARGET=launcher` to use the launcher, or set it to your agent's pane. Find a pane with
+   `tmux list-panes -a`; it looks like `work:0`. Leave `TG_PROFILE=auto` unless detection fails. See
+   [Configuration](#configuration).
+7. **Start the agent.** With the launcher, link it with
+   `ln -s ~/.local/bin/telegram-relay ~/.local/bin/tgrelay` (or, in a clone,
+   `ln -s "$PWD/bin/tgrelay" ~/.local/bin/tgrelay`) and run `tgrelay claude` (or another agent
+   command); see [The launcher](#the-launcher). With a pane, start your agent in that tmux pane.
+   There, `TG_PROFILE=auto` detects the profile on the first message where the agent is recognised,
+   and keeps it until the relay restarts, so restart the relay if you change the agent or the pane.
 8. **Turn off the Claude Code Telegram plugin's poller** if you have it enabled. Telegram allows only
    one poller per bot token. The relay refuses to start while the plugin's poller runs.
 9. **Start the service.** Run `telegram-relay install --now` or `./install.sh --now` (on Linux, or
@@ -257,18 +334,22 @@ ask your agent to follow the guide in [`skills/setup/SKILL.md`](skills/setup/SKI
 Settings live in `~/.config/telegram-relay/relay.env`. They are not secrets. The bot token is never
 in this repo or in that file. Restart the relay after any change.
 
+`tgrelay`, the setup and the macOS service read the file with the shell, so `$HOME`, `~` and a
+comment after a value work there. The Linux service (systemd) does not expand or strip them: on
+Linux, write full paths, and put comments on their own lines.
+
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `TG_TARGET` | none (required) | The agent's tmux pane, e.g. `work:0`. The relay refuses to start without it. |
+| `TG_TARGET` | none (required) | `launcher` to follow the session `tgrelay` started last, or the agent's tmux pane, e.g. `work:0`. The relay refuses to start without it. |
 | `TG_BACKEND` | `tmux` | `tmux`. `herdr` and other firstmate backends need `TG_FIRSTMATE=on`. |
-| `TG_PROFILE` | `auto` | `auto`, a profile name (see [Agent profiles](#agent-profiles)), or `generic`. |
+| `TG_PROFILE` | `auto` | `auto`, a profile name (see [Agent profiles](#agent-profiles)), or `generic`. With the launcher, `auto` takes the profile `tgrelay` chose from the command. |
 | `TG_SCREEN_STABLE_MS` | `1500` | Generic profile: how long the screen must stay unchanged before it counts as idle. |
 | `TG_FIRSTMATE` | `off` | `on` turns on the firstmate extra. It needs `FM_HOME`. |
 | `FM_HOME` | `~/repos/firstmate` | Firstmate home. Used only when `TG_FIRSTMATE=on`. |
 | `VOICE_BACKEND` | `none` | Voice notes: `none`, `whisper-local`, `openai-compatible`, `bedrock`. |
 | `TG_COMPOSER_WAIT_MS` | `300000` | How long to wait for the agent to be idle, or for unsent input to clear, before giving up. |
 | `TG_TYPING_MS` | `600000` | How long the typing indicator runs after a message is sent. |
-| `TG_STATE_DIR` | `~/.local/state/telegram-relay` | Offset, pid and attachment files. |
+| `TG_STATE_DIR` | `~/.local/state/telegram-relay` | Offset, pid and attachment files, and the launcher's record. |
 | `TG_ENV_FILE` | `~/.claude/channels/telegram/.env` | Where `TELEGRAM_BOT_TOKEN` is read. |
 | `TG_ACCESS_FILE` | `~/.claude/channels/telegram/access.json` | The allowlist (`allowFrom`), read on every message. |
 | `TG_PLUGIN_PID_FILE` | `~/.claude/channels/telegram/bot.pid` | The Claude Code Telegram plugin's pid file, checked at start. |
@@ -304,10 +385,11 @@ The profile also gives the key that submits (`Enter` for all of them).
 | `cursor` | process `cursor-agent`, or "Cursor Agent" and its prompt on screen | no, best effort |
 | `generic` | none | the screen must stay unchanged for `TG_SCREEN_STABLE_MS` |
 
-With `auto`, the relay detects the profile from the pane's process name, then from the screen. A
-screen match needs both the agent's name and its prompt on screen. A pane whose process is a shell is
-never matched from the screen. Until an agent is recognised, the relay uses `generic` and tries again
-on the next message. Set the profile explicitly if detection is wrong.
+With the launcher, `auto` uses the profile `tgrelay` chose from the program's name, and `generic`
+for any other program. With a pane, `auto` detects the profile from the pane's process name, then
+from the screen. A screen match needs both the agent's name and its prompt on screen. A pane whose
+process is a shell is never matched from the screen. Until an agent is recognised, the relay uses
+`generic` and tries again on the next message. Set the profile explicitly if detection is wrong.
 
 A screen with a live clock or spinner may never look stable, so generic mode may hold or refuse
 messages. Use a named profile in that case.
@@ -434,16 +516,20 @@ tail -n 50 ~/Library/Logs/telegram-relay.log     # macOS
 
 | Symptom | Cause and fix |
 | --- | --- |
-| The relay exits at start with `TG_TARGET is not set` | Set `TG_TARGET` in `relay.env` to the agent's pane, e.g. `work:0`, then restart. |
+| The relay exits at start with `TG_TARGET is not set` | Set `TG_TARGET` in `relay.env` to `launcher`, or to the agent's pane, e.g. `work:0`, then restart. |
 | `no TELEGRAM_BOT_TOKEN found` | The token is missing from `~/.claude/channels/telegram/.env`. Check the line and the path. |
 | `another relay is running (pid N)` | An older relay is still running. Stop it (see [Running it](#running-it)), then start again. |
 | `the Claude Code Telegram plugin poller is running` | Disable the plugin, or stop its poller, then start the relay. |
 | Log shows `getUpdates conflict` (409) | Another poller uses the same bot token. Stop it. The relay retries every 30 s. |
-| Messages are not reaching the agent | Check that `TG_TARGET` points at the agent's pane (`tmux list-panes -a`), and that the agent is running there. |
-| `The agent session is not reachable (session not running)` | The pane is gone. Start the agent in that pane. |
+| Messages are not reaching the agent | With the launcher, check that `TG_TARGET=launcher` and that you started the agent with `tgrelay`. With a pane, check that `TG_TARGET` points at the agent's pane (`tmux list-panes -a`), and that the agent is running there. |
+| `The agent session is not reachable (session not running)` | The agent is not running. Start it again with `tgrelay <command>`, or in the pane `TG_TARGET` names. |
+| `tgrelay: <command> exited immediately` | The agent stopped as soon as it started. Run the same command without `tgrelay` to see its error. |
+| `tgrelay: tmux is not installed` | Run `telegram-relay setup` (or `./install.sh --setup`); it offers to install tmux. See [tmux](#tmux). |
+| `tgrelay: note: the relay sends messages to work:0` | `relay.env` targets a pane. Run `telegram-relay setup` (or `./install.sh --setup`) and choose `L`, or set `TG_TARGET=launcher` and restart the relay. |
+| `TG_TARGET=launcher works only with TG_BACKEND=tmux` | The launcher needs `TG_BACKEND=tmux` and `TG_FIRSTMATE=off`. |
 | `agent busy or unsent input did not clear` | The agent was busy, or text was typed in its prompt, for longer than `TG_COMPOSER_WAIT_MS`. Send the message again when it is idle. |
 | The wrong profile is used, or none is found | Set `TG_PROFILE` to the agent's name, or `generic`. Restart the relay after starting the agent. |
-| The agent gets the message but `tg-reply` fails with "command not found" | Run `telegram-relay setup` (or `./install.sh --setup`) to link it into `~/.local/bin`, and put `~/.local/bin` on the agent's `PATH`. Or use `~/.local/bin/telegram-relay reply` in the agent's `AGENTS.md`. |
+| The agent gets the message but `tg-reply` fails with "command not found" | Run `telegram-relay setup` (or `./install.sh --setup`) to link it into `~/.local/bin`, and put `~/.local/bin` on the agent's `PATH`. Or use `~/.local/bin/telegram-relay reply` in the agent's `AGENTS.md`. The same `PATH` line is needed for `tgrelay` in your own shell. |
 | `telegram-relay: command not found` after the one-line install | `~/.local/bin` is not on your `PATH`. Add `export PATH="$HOME/.local/bin:$PATH"` to `~/.bashrc` or `~/.zshrc`, or run `~/.local/bin/telegram-relay` by its full path. |
 | The installer says `checksum mismatch` | The download is not the file the release published. Nothing was installed. Try again later; if it keeps happening, open an issue. |
 | Pairing says `the code expired` or `too many wrong codes` | Run `telegram-relay setup` (or `./install.sh --setup`) again for a new code. |
@@ -491,12 +577,17 @@ the allowlist, message splitting, profile detection and screen classification, t
 voice handling, `/status`, reply targeting, token redaction, attachments, config migration, and
 pairing (expiry, single use, wrong attempts, group chats, the allowlist rule). `test/install.test.ts`
 runs `install.sh` from the clone against a temporary `HOME`, with stand-ins for `systemctl`,
-`launchctl`, `tmux` and a local fake Telegram server; it checks that an existing install keeps its
-token, allowlist and `relay.env` unchanged. `test/installer.test.ts` pipes `install.sh` into `sh` as
+`launchctl`, `tmux`, the package managers and a local fake Telegram server; it checks that an existing install keeps its
+token, allowlist and `relay.env` unchanged, and that tmux is installed only after a yes.
+`test/launcher.test.ts` covers the launcher: starting and reusing a session, the profile from the
+command and the generic fallback, and the relay finding a session again by name after the agent
+restarts. When tmux is installed, it also runs `tgrelay` with real tmux, on a private socket folder.
+`test/installer.test.ts` pipes `install.sh` into `sh` as
 the one-line installer does, against a local copy of a release: the OS and CPU mapping, and refusal
 of a checksum mismatch. `test/binary.test.ts` compiles the `telegram-relay` executable, installs it
-that way and runs the guided setup, `tg-reply` and the relay with it, with Bun off the `PATH`. They
-talk to nothing real.
+that way and runs the guided setup (including the offer to install tmux), `tg-reply`, `tgrelay` (with
+real tmux, when it is installed) and the relay with it, with Bun off the `PATH`. The tests never
+touch your own Telegram, agent or tmux sessions.
 
 ## Releases
 
@@ -520,10 +611,11 @@ To build locally: `scripts/build-release.sh v0.0.0-dev linux-x64` writes `dist/`
 | `src/main.ts` | service: poll loop, typing indicator, startup checks, session choice |
 | `src/relay.ts` | the rules for one update (allowlist, mark, wait, fallback) |
 | `src/tmux.ts` | default session: reads and types into a tmux pane, generic idle-wait |
+| `src/launcher.ts`, `bin/tgrelay` | the launcher, and the session that follows it (`TG_TARGET=launcher`) |
 | `src/profiles.ts` | agent profiles: busy, idle, pending input, submit key, detection |
 | `src/session.ts` | the session interface, and the firstmate-extra session |
 | `src/inbox.ts` | firstmate inbox fallback and `/status` (firstmate extra only) |
-| `src/cli.ts` | the `telegram-relay` executable's commands; `tg-reply` when run by that name |
+| `src/cli.ts` | the `telegram-relay` executable's commands; `tg-reply` or `tgrelay` when run by that name |
 | `src/app-files.ts` | the files the executable unpacks to `~/.local/share/telegram-relay/app` |
 | `src/reply.ts`, `bin/tg-reply` | `tg-reply` |
 | `src/voice/*` | voice backends and their choice from `VOICE_BACKEND` |

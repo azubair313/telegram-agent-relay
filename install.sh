@@ -1,5 +1,6 @@
 #!/bin/sh
-# install.sh - install the Telegram relay for the current user. User space only: no sudo.
+# install.sh - install the Telegram relay for the current user. User space only: no sudo, except
+# that the guided setup offers to install a missing tmux (see scripts/setup.sh).
 #
 # Without a clone or Bun, in one line:
 #   curl -fsSL https://raw.githubusercontent.com/azubair313/telegram-agent-relay/main/install.sh | sh
@@ -12,7 +13,8 @@
 # From a clone (contributors), it installs from source with Bun instead:
 #   ./install.sh              install the service and the config template; do not start it
 #   ./install.sh --now        install the service and start it now
-#   ./install.sh --setup      guided setup: bot token, agent pane, pairing, start, test message
+#   ./install.sh --setup      guided setup: tmux, bot token, agent (launcher or pane), pairing,
+#                             start, test message
 # See scripts/setup.sh. Without --setup it never writes the bot token.
 set -eu
 
@@ -86,12 +88,12 @@ detect_target() {
 install: native Windows is not supported.
   The relay needs tmux and a Unix service manager. Use WSL2 instead:
     1. In PowerShell as administrator: wsl --install   (then restart)
-    2. Open the Ubuntu app and install tmux there.
+    2. Open the Ubuntu app.
     3. Turn on systemd in WSL: add these lines to /etc/wsl.conf, then run wsl --shutdown
          [boot]
          systemd=true
     4. Run this installer again inside WSL.
-  Run your agent in tmux inside WSL too, so the relay can reach it.
+  Run your agent inside WSL too, for example with tgrelay claude.
 MSG
       exit 1
       ;;

@@ -6,7 +6,8 @@
 # Targets: darwin-arm64, darwin-x64, linux-x64, linux-arm64 (default: all four). Linux covers WSL2.
 # For each target it writes dist/telegram-relay-<target>.tar.gz, holding one executable named
 # telegram-relay, then dist/SHA256SUMS for every archive in dist/. Each executable carries Bun,
-# the relay, tg-reply and the setup files, so the machine it runs on needs neither Bun nor a clone.
+# the relay, tg-reply, tgrelay and the setup files, so the machine it runs on needs neither Bun nor
+# a clone.
 # The x64 builds use Bun's baseline runtime, which also runs on CPUs without AVX2.
 # On macOS, the darwin builds are signed ad hoc with codesign, which Apple silicon requires.
 set -euo pipefail

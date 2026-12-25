@@ -18,7 +18,10 @@ export interface Config {
   firstmate: boolean;
   /** Firstmate home whose bin/ this relay uses when the firstmate extra is on. Read-only. */
   fmHome: string;
-  /** Pane or endpoint of the agent session: a tmux target such as firstmate:0, or a herdr endpoint. */
+  /**
+   * Pane or endpoint of the agent session: a tmux target such as firstmate:0, a herdr endpoint,
+   * or "launcher" to follow the session that `tgrelay <command>` started last.
+   */
   target: string;
   /** Session backend: tmux (default) or, with the firstmate extra, any backend firstmate supports. */
   backend: string;
@@ -65,6 +68,33 @@ export function readTokenFromEnvFile(path: string): string {
   return "";
 }
 
+/** TG_TARGET value that follows the launcher's session instead of a fixed pane. */
+export const LAUNCHER_TARGET = "launcher";
+
+/** The launcher's record in the state directory: which tmux session the relay follows. */
+export function launcherRecordFile(stateDir: string): string {
+  return join(stateDir, "launcher.json");
+}
+
+/**
+ * The settings relay.env gives the launcher, read with sh in a clean environment, as the launchd
+ * agent reads them.
+ */
+export function readLauncherSettings(home: string): { stateDir: string; target: string } {
+  const script =
+    '[ -f "$1" ] || exit 0; set -a; . "$1" >/dev/null 2>&1; ' +
+    'printf "%s\\n%s" "${TG_STATE_DIR:-}" "${TG_TARGET-${FM_SUPERVISOR_TARGET:-}}"';
+  const r = Bun.spawnSync(["/bin/sh", "-c", script, "sh", join(home, ".config", "telegram-relay", "relay.env")], {
+    env: { HOME: home, PATH: "/usr/bin:/bin" },
+  });
+  const [stateDir = "", target = ""] = r.stdout.toString().split("\n");
+  return { stateDir: stateDir || defaultStateDir(home), target };
+}
+
+function defaultStateDir(home: string): string {
+  return join(home, ".local", "state", "telegram-relay");
+}
+
 /** Replace every occurrence of the token in text, so errors can be printed safely. */
 export function redact(text: string, token: string): string {
   if (!token) return text;
@@ -74,7 +104,9 @@ export function redact(text: string, token: string): string {
 /** The relay refuses to run without an explicit session target. */
 export function requireSessionTarget(cfg: Config): void {
   if (!cfg.target) {
-    throw new Error("TG_TARGET is not set: name the agent's tmux pane, e.g. work:0 (see README)");
+    throw new Error(
+      `TG_TARGET is not set: name the agent's tmux pane, e.g. work:0, or set it to ${LAUNCHER_TARGET} and start the agent with tgrelay (see README)`,
+    );
   }
 }
 
@@ -82,6 +114,9 @@ export function requireSessionTarget(cfg: Config): void {
 export function configProblem(cfg: Config): string | null {
   if (cfg.backend !== "tmux" && !cfg.firstmate) {
     return `TG_BACKEND "${cfg.backend}" needs the firstmate extra (TG_FIRSTMATE=on); without it only tmux is supported`;
+  }
+  if (cfg.target === LAUNCHER_TARGET && (cfg.firstmate || cfg.backend !== "tmux")) {
+    return `TG_TARGET=${LAUNCHER_TARGET} works only with TG_BACKEND=tmux and the firstmate extra off`;
   }
   if (cfg.profile !== "auto" && cfg.profile !== "generic" && !(PROFILE_NAMES as readonly string[]).includes(cfg.profile)) {
     return `TG_PROFILE "${cfg.profile}" is not one of ${PROFILE_CHOICES.join(", ")}`;
@@ -113,7 +148,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const legacyTarget = env.FM_SUPERVISOR_TARGET ?? "";
   const firstmate = onOff(env.TG_FIRSTMATE) ?? legacyTarget !== "";
   const fmHome = env.FM_HOME ?? join(home, "repos", "firstmate");
-  const stateDir = env.TG_STATE_DIR || join(home, ".local", "state", "telegram-relay");
+  const stateDir = env.TG_STATE_DIR || defaultStateDir(home);
   return {
     token,
     accessFile: env.TG_ACCESS_FILE || join(channelDir, "access.json"),

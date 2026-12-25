@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# tgrelay - start a terminal agent in its own tmux session and point the relay at it.
+#   tgrelay claude          tgrelay codex --model o3
+# The session is named tgrelay-<program>. Running the same command again returns to it.
+set -euo pipefail
+CALLER_ENV="$(unset TG_RELAY_BIN; export -p)"
+CALLER_DIR="$PWD"
+# The telegram-relay binary, when it runs this script. Empty for a clone, which runs Bun.
+RELAY_BIN="${TG_RELAY_BIN:-}"
+unset TG_RELAY_BIN
+# Follow symlinks (such as ~/.local/bin/tgrelay from ./install.sh --setup) to the checkout.
+SRC="${BASH_SOURCE[0]}"
+while [ -L "$SRC" ]; do
+  LINK_DIR="$(cd -P "$(dirname "$SRC")" && pwd)"
+  SRC="$(readlink "$SRC")"
+  case "$SRC" in /*) ;; *) SRC="$LINK_DIR/$SRC" ;; esac
+done
+HERE="$(cd -P "$(dirname "$SRC")/.." && pwd)"
+if [ -n "$RELAY_BIN" ]; then
+  SETUP_CMD="telegram-relay setup"
+  LAUNCHER=("$RELAY_BIN" launcher)
+else
+  SETUP_CMD="$HERE/install.sh --setup"
+  BUN="$(command -v bun || true)"
+  [ -n "$BUN" ] || BUN="$HOME/.bun/bin/bun"
+  LAUNCHER=("$BUN" --env-file=/dev/null run src/launcher.ts)
+fi
+if ! command -v tmux >/dev/null 2>&1; then
+  echo "tgrelay: tmux is not installed. Run $SETUP_CMD, which offers to install it." >&2
+  exit 1
+fi
+# src/launcher.ts prints the session name only when this terminal should attach to it.
+SESSION="$(cd "$HERE" && "${LAUNCHER[@]}" "$CALLER_DIR" "$@" <<<"$CALLER_ENV")"
+[ -n "$SESSION" ] || exit 0
+if [ -n "${TMUX:-}" ]; then
+  exec tmux switch-client -t "=$SESSION"
+fi
+exec tmux attach-session -t "=$SESSION"

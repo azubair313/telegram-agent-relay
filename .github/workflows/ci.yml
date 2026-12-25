@@ -1,6 +1,7 @@
 # Tests on every pull request and push to main. bun test includes test/binary.test.ts, which
 # compiles the telegram-relay executable and runs the one-line installer and the guided setup with
-# it, without Bun on the PATH. The last step checks that every release target still builds.
+# it, without Bun on the PATH, and runs tgrelay from it in real tmux (installed below, so that test
+# is not skipped). The last step checks that every release target still builds.
 name: CI
 
 on:
@@ -19,6 +20,8 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
+      - name: Install tmux, for the launcher tests
+        run: sudo apt-get update && sudo apt-get install -y tmux
       - name: Tests, with the compiled-binary smoke test
         run: bun test
       - name: Build every release target

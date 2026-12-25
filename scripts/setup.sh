@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# setup.sh - install the Telegram relay for the current user. User space only: no sudo.
+# setup.sh - install the Telegram relay for the current user. User space only: no sudo,
+# except that --setup offers to install a missing tmux with the system package manager.
 #
 #   (no option)   install the service and the config template; do not start it
 #                 (macOS: only the config template; --now installs the service)
 #   --now         install the service and start it now
-#   --setup       guided setup: bot token, agent pane, pairing, start, test message
+#   --setup       guided setup: tmux, bot token, agent (launcher or pane), pairing, start, test
+#                 message
 #
 # Two ways to run it, with the same steps:
 #   - from a clone: ./install.sh [--now|--setup], which runs this script with Bun and src/.
@@ -16,6 +18,8 @@
 # macOS: a launchd agent goes to ~/Library/LaunchAgents/.
 # Windows: run it inside WSL2. Native Windows (Git Bash, MSYS, Cygwin) is not supported.
 # From a clone, Bun is required. If it is missing, the script says how to install it and stops.
+# tmux is required too. --setup offers to install it (Homebrew on macOS, the system package
+# manager on Linux) and asks first; it never installs anything without a yes.
 # Without --setup the script never writes the bot token. It never overwrites an existing
 # relay.env value without asking.
 set -euo pipefail
@@ -52,7 +56,7 @@ case "${1:-}" in
   "") ;;
   --now) MODE=now ;;
   --setup) MODE=setup ;;
-  -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) die "unknown argument: $1" ;;
 esac
 [ "$#" -le 1 ] || die "give one option at most"
@@ -66,13 +70,13 @@ case "$OS" in
 install: native Windows is not supported.
   The relay needs tmux and a Unix service manager. Use WSL2 instead:
     1. In PowerShell as administrator: wsl --install   (then restart)
-    2. Open the Ubuntu app and install tmux there.
+    2. Open the Ubuntu app.
     3. Turn on systemd in WSL: add these lines to /etc/wsl.conf, then run wsl --shutdown
          [boot]
          systemd=true
     4. Inside WSL, run the one-line installer from the README, or clone this repository
        there and run ./install.sh --setup.
-  Run your agent in tmux inside WSL too, so the relay can reach it.
+  Run your agent inside WSL too, for example with tgrelay claude.
 MSG
     exit 1
     ;;
@@ -288,12 +292,47 @@ write_config_template() {
   fi
 }
 
+# --- tmux ----------------------------------------------------------------------
+
+# The command that installs tmux here, or nothing when no known package manager is found.
+tmux_install_cmd() {
+  local sudo=""
+  if [ "$OS" = Darwin ]; then
+    if command -v brew >/dev/null 2>&1; then echo "brew install tmux"; fi
+    return 0
+  fi
+  if [ "$(id -u)" -ne 0 ]; then
+    command -v sudo >/dev/null 2>&1 || return 0
+    sudo="sudo "
+  fi
+  if command -v apt-get >/dev/null 2>&1; then echo "${sudo}apt-get update && ${sudo}apt-get install -y tmux"
+  elif command -v dnf >/dev/null 2>&1; then echo "${sudo}dnf install -y tmux"
+  elif command -v yum >/dev/null 2>&1; then echo "${sudo}yum install -y tmux"
+  elif command -v pacman >/dev/null 2>&1; then echo "${sudo}pacman -S --needed --noconfirm tmux"
+  elif command -v zypper >/dev/null 2>&1; then echo "${sudo}zypper --non-interactive install tmux"
+  elif command -v apk >/dev/null 2>&1; then echo "${sudo}apk add tmux"
+  fi
+}
+
+print_tmux_manual() {
+  if [ "$OS" = Darwin ]; then
+    echo "  Install Homebrew from https://brew.sh, then run: brew install tmux"
+  else
+    echo "  Install the tmux package with your system's package manager, as root or with sudo."
+  fi
+}
+
 find_program
 
 # --- Plain install -----------------------------------------------------------
 
 if [ "$MODE" != setup ]; then
   write_config_template
+  if ! command -v tmux >/dev/null 2>&1; then
+    echo "tmux: not installed, and the relay needs it. $SETUP_CMD offers to install it."
+    cmd="$(tmux_install_cmd)"
+    if [ -n "$cmd" ]; then echo "  Or install it yourself: $cmd"; else print_tmux_manual; fi
+  fi
   if [ "$SERVICE_KIND" = none ]; then
     print_run_yourself
     exit 0
@@ -455,7 +494,30 @@ else
   echo "token: saved to $TOKEN_FILE (mode 600); it belongs to $BOT_NAME"
 fi
 
-# 3. The agent's tmux pane.
+# 3. tmux, and how the relay reaches the agent: the launcher (tgrelay), or a tmux pane.
+echo
+if ! command -v tmux >/dev/null 2>&1; then
+  echo "tmux is not installed. The relay types your Telegram messages into the agent through tmux, so it needs it."
+  TMUX_CMD="$(tmux_install_cmd)"
+  if [ -z "$TMUX_CMD" ]; then
+    print_tmux_manual
+  else
+    case "$TMUX_CMD" in
+      sudo\ *) echo "  It can be installed with: $TMUX_CMD (as administrator, through sudo, which may ask for your password)" ;;
+      *) echo "  It can be installed with: $TMUX_CMD" ;;
+    esac
+    if yes_no "Install tmux now?" y; then
+      if bash -c "$TMUX_CMD" </dev/null && hash -r && command -v tmux >/dev/null 2>&1; then
+        echo "tmux: installed ($(tmux -V 2>/dev/null || echo tmux))"
+      else
+        echo "tmux: the install did not work. Install tmux yourself before you use the relay." >&2
+      fi
+    else
+      echo "tmux: not installed. Install it before you use the relay."
+    fi
+  fi
+fi
+
 CURRENT_TARGET="$(relay_env_get TG_TARGET)"
 [ -n "$CURRENT_TARGET" ] || CURRENT_TARGET="$(relay_env_get FM_SUPERVISOR_TARGET)"
 BACKEND="$(relay_env_get TG_BACKEND)"
@@ -477,9 +539,18 @@ if command -v tmux >/dev/null 2>&1; then
     [ -n "$line" ] && PANES+=("$line")
   done < <(tmux list-panes -a -F '#{session_name}:#{window_index}.#{pane_index}  #{pane_current_command}' 2>/dev/null || true)
 fi
+FIRSTMATE_ON=0
+case "$(relay_env_get TG_FIRSTMATE)" in
+  on|ON|On|1|true|TRUE|True) FIRSTMATE_ON=1 ;;
+  "") [ -z "$(relay_env_get FM_SUPERVISOR_TARGET)" ] || FIRSTMATE_ON=1 ;;
+esac
 echo
+echo "How should the relay reach your agent?"
+echo "  L) The launcher: start your agent with tgrelay, for example: tgrelay claude"
+echo "     (or tgrelay codex, tgrelay gemini, any command). You do not need to know tmux."
+echo "     The relay follows that session, also after you restart the agent with tgrelay."
 if [ "${#PANES[@]}" -gt 0 ]; then
-  echo "tmux panes:"
+  echo "  Or a tmux pane that already runs your agent:"
   i=0
   for line in "${PANES[@]}"; do
     i=$((i + 1))
@@ -492,17 +563,26 @@ if [ "${#PANES[@]}" -gt 0 ]; then
     echo "  $i) $line$mark"
   done
 else
-  echo "No tmux panes found. Start your agent in tmux first (for example: tmux new -s work), or type the target."
+  echo "  Or a tmux pane: none found now. If you use tmux, start your agent in it, or type the target."
 fi
 DEFAULT_TARGET="$CURRENT_TARGET"
 if [ -z "$DEFAULT_TARGET" ] && [ "${#AGENT_PANES[@]}" -eq 1 ]; then
   DEFAULT_TARGET="${AGENT_PANES[0]}"
+elif [ -z "$DEFAULT_TARGET" ] && [ "${#AGENT_PANES[@]}" -eq 0 ] && [ "$BACKEND" = tmux ] && [ "$FIRSTMATE_ON" -eq 0 ]; then
+  DEFAULT_TARGET=launcher
 fi
 
 # Check a tmux target and set TARGET_PANE to its pane id. A target tmux cannot find, or the pane
 # this setup runs in, needs an explicit yes.
 target_ok() {
   TARGET_PANE=""
+  if [ "$1" = launcher ]; then
+    if [ "$BACKEND" != tmux ] || [ "$FIRSTMATE_ON" -eq 1 ]; then
+      echo "The launcher needs TG_BACKEND=tmux and the firstmate extra off. Choose a pane or target instead." >&2
+      return 1
+    fi
+    return 0
+  fi
   [ "$BACKEND" = tmux ] || return 0
   if tmux capture-pane -p -t "$1" >/dev/null 2>&1; then
     TARGET_PANE="$(tmux display-message -p -t "$1" '#{pane_id}' 2>/dev/null || true)"
@@ -518,12 +598,14 @@ target_ok() {
 
 while :; do
   if [ -n "$DEFAULT_TARGET" ]; then
-    choice="$(ask "Agent pane: a number from the list, or a tmux target such as work:0 [$DEFAULT_TARGET]: ")"
+    choice="$(ask "Agent: L for the launcher, a number from the list, or a tmux target such as work:0 [$DEFAULT_TARGET]: ")"
   else
-    choice="$(ask "Agent pane: a number from the list, or a tmux target such as work:0: ")"
+    choice="$(ask "Agent: L for the launcher, a number from the list, or a tmux target such as work:0: ")"
   fi
   if [ -z "$choice" ]; then
     choice="$DEFAULT_TARGET"
+  elif [[ "$choice" =~ ^([lL]|launcher)$ ]]; then
+    choice=launcher
   elif [[ "$choice" =~ ^[0-9]+$ ]]; then
     n=0
     [ "${#choice}" -gt 4 ] || n=$((10#$choice))
@@ -556,36 +638,44 @@ else
   echo "config: set TG_TARGET=$TARGET in $RELAY_ENV"
 fi
 
-# 4. tg-reply on PATH, so the reply rule works without a full path.
+if [ "$TARGET" = launcher ]; then
+  echo "launcher: the relay follows the agent you start with tgrelay, for example: tgrelay claude"
+fi
+
+# 4. tg-reply and tgrelay on PATH, so the reply rule and the launcher work without a full path.
 echo
 mkdir -p "$BIN_DIR"
-LINK="$BIN_DIR/tg-reply"
-# From the binary, tg-reply is a link to the binary itself, which answers to that name.
-if [ -n "$RELAY_BIN" ]; then
-  REPLY_SRC="$RELAY_BIN"
-  REPLY_OWNER="this install"
-else
-  REPLY_SRC="$PROJECT_DIR/bin/tg-reply"
-  REPLY_OWNER="this checkout"
-fi
-if [ -L "$LINK" ] && [ "$(readlink "$LINK")" = "$REPLY_SRC" ]; then
-  echo "tg-reply: $LINK already points at $REPLY_OWNER"
-elif [ -e "$LINK" ] || [ -L "$LINK" ]; then
-  echo "tg-reply: $LINK already exists and is not $REPLY_OWNER's tg-reply; left as it is."
+# link_command NAME: link one of the relay's commands into BIN_DIR, unless a different one is
+# already there. From the binary, the link goes to the binary itself, which answers to that name.
+link_command() {
+  local name="$1" link="$BIN_DIR/$1" src="$PROJECT_DIR/bin/$1" owner="this checkout"
   if [ -n "$RELAY_BIN" ]; then
-    echo "  Remove it and run the setup again, or use \"$RELAY_BIN reply\" in its place."
-  else
-    echo "  Remove it and run the setup again, or call $REPLY_SRC by its full path."
+    src="$RELAY_BIN"
+    owner="this install"
   fi
-else
-  ln -s "$REPLY_SRC" "$LINK"
-  echo "tg-reply: linked $LINK -> $REPLY_SRC"
-fi
+  if [ -L "$link" ] && [ "$(readlink "$link")" = "$src" ]; then
+    echo "$name: $link already points at $owner"
+  elif [ -e "$link" ] || [ -L "$link" ]; then
+    echo "$name: $link already exists and is not $owner's $name; left as it is."
+    if [ -z "$RELAY_BIN" ]; then
+      echo "  Remove it and run the setup again, or call $src by its full path."
+    elif [ "$name" = tg-reply ]; then
+      echo "  Remove it and run the setup again, or use \"$RELAY_BIN reply\" in its place."
+    else
+      echo "  Remove it and run the setup again."
+    fi
+  else
+    ln -s "$src" "$link"
+    echo "$name: linked $link -> $src"
+  fi
+}
+link_command tg-reply
+link_command tgrelay
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *)
-    echo "tg-reply: warning: $BIN_DIR is not on your PATH, so the agent cannot run tg-reply by name."
-    echo "  Add this line to your shell profile (~/.bashrc or ~/.zshrc), then restart the agent's shell:"
+    echo "warning: $BIN_DIR is not on your PATH, so tg-reply and tgrelay cannot be run by name."
+    echo "  Add this line to your shell profile (~/.bashrc or ~/.zshrc), then open a new shell and restart the agent:"
     echo "    export PATH=\"\$HOME/.local/bin:\$PATH\""
     ;;
 esac
@@ -633,7 +723,12 @@ fi
 
 # 7. Test message.
 if [ "$STARTED" -eq 1 ]; then
-  if with_relay_env relay_reply "Relay connected. Messages you send here now go to the agent in tmux pane $TARGET." </dev/null >/dev/null; then
+  if [ "$TARGET" = launcher ]; then
+    WHERE="the agent you start with tgrelay"
+  else
+    WHERE="the agent in tmux pane $TARGET"
+  fi
+  if with_relay_env relay_reply "Relay connected. Messages you send here now go to $WHERE." </dev/null >/dev/null; then
     echo "test: sent \"Relay connected\" to your Telegram chat"
   else
     echo "test: the test message could not be sent; see the error above."
@@ -695,5 +790,10 @@ VOICE="$(relay_env_get VOICE_BACKEND)"
 case "$VOICE" in
   ""|none) echo "  - Optional: choose a voice notes backend (VOICE_BACKEND is ${VOICE:-not set}). See README: Voice notes." ;;
 esac
-echo "Send 'hello' to $BOT_NAME; it should appear in tmux pane $TARGET as '[telegram] hello'."
+if [ "$TARGET" = launcher ]; then
+  echo "Start your agent with tgrelay, for example: tgrelay claude"
+  echo "Then send 'hello' to $BOT_NAME; it should appear in the agent as '[telegram] hello'."
+else
+  echo "Send 'hello' to $BOT_NAME; it should appear in tmux pane $TARGET as '[telegram] hello'."
+fi
 print_logs_hint
