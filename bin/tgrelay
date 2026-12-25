@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # tgrelay - start a terminal agent in its own tmux session and point the relay at it.
-#   tgrelay claude          tgrelay codex --model o3          tgrelay -d aider
+#   tgrelay claude          tgrelay codex --model o3
 # The session is named tgrelay-<program>. Running the same command again returns to it.
 set -euo pipefail
+CALLER_ENV="$(export -p)"
+CALLER_DIR="$PWD"
 # Follow symlinks (such as ~/.local/bin/tgrelay from ./install.sh --setup) to the checkout.
 SRC="${BASH_SOURCE[0]}"
 while [ -L "$SRC" ]; do
@@ -18,7 +20,7 @@ if ! command -v tmux >/dev/null 2>&1; then
   exit 1
 fi
 # src/launcher.ts prints the session name only when this terminal should attach to it.
-SESSION="$("$BUN" run "$HERE/src/launcher.ts" "$@")"
+SESSION="$(cd "$HERE" && "$BUN" --env-file=/dev/null run src/launcher.ts "$CALLER_DIR" "$@" <<<"$CALLER_ENV")"
 [ -n "$SESSION" ] || exit 0
 if [ -n "${TMUX:-}" ]; then
   exec tmux switch-client -t "=$SESSION"

@@ -18,11 +18,11 @@ export interface TmuxResult {
   stderr: string;
 }
 
-/** Runs one tmux command. Injected so tests can answer from a fake pane. */
+/** Runs one tmux command, with every argument taken literally. Injected so tests can answer from a fake pane. */
 export type TmuxRunner = (args: string[]) => Promise<TmuxResult>;
 
 export const runTmux: TmuxRunner = async (args) => {
-  const proc = Bun.spawn(["tmux", ...args], { stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn(["tmux", ...args.map((a) => a.replace(/;$/, "\\;"))], { stdout: "pipe", stderr: "pipe" });
   const timer = setTimeout(() => proc.kill(), 5_000);
   try {
     const [stdout, stderr] = await Promise.all([

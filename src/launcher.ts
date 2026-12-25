@@ -3,18 +3,18 @@
 // relay's state directory. bin/tgrelay then attaches the terminal to the session.
 //
 // With TG_TARGET=launcher the relay follows that record (LauncherSession below). It reads the
-// record on every delivery and lets tmux resolve the session name to the session's current pane,
-// so an agent restarted through the launcher is found again without running the setup.
+// record on every delivery and finds the agent's pane in the named session, so an agent restarted
+// through the launcher is found again without running the setup.
 //
-//   bun run src/launcher.ts [-d] <command> [args...]
+//   bun run src/launcher.ts <caller's folder> <command> [args...]   (stdin: the caller's `export -p`)
 //
 // Messages go to stderr. stdout carries only the session name, and only when bin/tgrelay should
-// attach to it: not with -d (--detach), and not for --help.
+// attach to it: not for --help.
 
-import { accessSync, constants, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { accessSync, constants, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { LAUNCHER_TARGET, launcherRecordFile, readEnvFileValue } from "./config.ts";
+import { LAUNCHER_TARGET, launcherRecordFile, readLauncherSettings } from "./config.ts";
 import { PROFILE_NAMES, PROFILES, profileForCommand, type AgentProfile, type ProfileName } from "./profiles.ts";
 import type { ComposerState, PrimarySession } from "./session.ts";
 import { runTmux, TmuxSession, type TmuxRunner, type TmuxSessionOptions } from "./tmux.ts";
@@ -25,8 +25,6 @@ export interface LauncherRecord {
   session: string;
   /** Profile chosen from the command's program name. */
   profile: ProfileName | "generic";
-  /** The command the session was started for, for the logs. */
-  command: string[];
 }
 
 const SESSION_NAME = /^[A-Za-z0-9_-]+$/;
@@ -50,8 +48,7 @@ export function readLauncherRecord(file: string): LauncherRecord | null {
     typeof v.profile === "string" && (PROFILE_NAMES as readonly string[]).includes(v.profile)
       ? (v.profile as ProfileName)
       : "generic";
-  const command = Array.isArray(v.command) ? v.command.filter((a): a is string => typeof a === "string") : [];
-  return { session: v.session, profile, command };
+  return { session: v.session, profile };
 }
 
 export function writeLauncherRecord(stateDir: string, record: LauncherRecord): void {
@@ -62,35 +59,93 @@ export function writeLauncherRecord(stateDir: string, record: LauncherRecord): v
   renameSync(tmp, file);
 }
 
+/** Session option naming the agent's pane as "<pane id> <pid>". It ends with the tmux session. */
+const AGENT_OPTION = "@tgrelay_agent";
+
+/** The id of the session's agent pane while the agent runs in it, or null. */
+async function agentPane(tmux: TmuxRunner, session: string): Promise<string | null> {
+  const format = `#{?pane_dead,dead,live} #{pane_id} #{pane_pid} #{${AGENT_OPTION}}`;
+  const r = await tmux(["list-panes", "-s", "-t", `=${session}:`, "-F", format]);
+  if (r.code !== 0) return null;
+  for (const line of r.stdout.split("\n")) {
+    const [state, id, pid, agentId, agentPid] = line.split(" ");
+    if (state === "live" && id && id === agentId && pid === agentPid) return id;
+  }
+  return null;
+}
+
+/**
+ * Runs in the agent's pane: replaces the tmux server's environment with the caller's, keeping
+ * what tmux sets for the pane, then becomes the agent. The environment comes from a private file,
+ * so its values never appear in process arguments.
+ */
+const START_AGENT = `
+set -- "$(declare -p TMUX TMUX_PANE TERM TERM_PROGRAM TERM_PROGRAM_VERSION 2>/dev/null)" "$@"
+unset $(compgen -e) 2>/dev/null
+. "$2" 2>/dev/null
+eval "$1"
+rm -f -- "$2"
+shift 2
+exec -- "$@"
+`;
+
+/** How long a new agent must keep running before it counts as started. */
+const START_CHECK_MS = 1_000;
+
 export interface LaunchDeps {
   tmux: TmuxRunner;
   /** Directory the agent starts in. */
   cwd: string;
+  /** The caller's environment, as bash's `export -p` prints it. */
+  environment: string;
   stateDir: string;
   /** True when the program can be run. */
   runnable: (program: string) => boolean;
+  sleep: (ms: number) => Promise<void>;
 }
 
 export interface LaunchResult {
   session: string;
   profile: ProfileName | "generic";
-  /** The session was already running, so the command was not started again. */
+  /** The agent was already running, so the command was not started again. */
   reused: boolean;
 }
 
-/** Start the agent in its tmux session, or reuse the running session, and record it for the relay. */
+/** Start the agent in its tmux session. Throws when it does not keep running. */
+async function startAgent(session: string, command: string[], d: LaunchDeps): Promise<void> {
+  mkdirSync(d.stateDir, { recursive: true, mode: 0o700 });
+  const envFile = resolve(d.stateDir, `launcher-env.${process.pid}`);
+  writeFileSync(envFile, d.environment, { mode: 0o600 });
+  const open = (await d.tmux(["has-session", "-t", `=${session}`])).code === 0;
+  const where = open ? ["new-window", "-t", `=${session}:`] : ["new-session", "-d", "-s", session];
+  const r = await d.tmux([
+    ...where, "-P", "-F", "#{pane_id} #{pane_pid}", "-c", d.cwd,
+    "--", "bash", "-c", START_AGENT, "tgrelay", envFile, ...command,
+  ]);
+  if (r.code !== 0) {
+    rmSync(envFile, { force: true });
+    throw new Error(`tmux could not start session ${session}: ${r.stderr || `exit ${r.code}`}`);
+  }
+  await d.tmux(["set-option", "-t", `=${session}:`, AGENT_OPTION, r.stdout.trim()]);
+  await d.sleep(START_CHECK_MS);
+  if ((await agentPane(d.tmux, session)) === null) {
+    rmSync(envFile, { force: true });
+    throw new Error(`${command[0]} exited immediately. Run the same command without tgrelay to see its output.`);
+  }
+}
+
+/** Start the agent in its tmux session, or reuse the running agent, and record it for the relay. */
 export async function launch(command: string[], d: LaunchDeps): Promise<LaunchResult> {
   const program = command[0];
   if (!program) throw new Error("give the agent command to start, e.g. tgrelay claude");
   const session = sessionNameFor(program);
   const profile = profileForCommand(program);
-  const reused = (await d.tmux(["has-session", "-t", `=${session}`])).code === 0;
+  const reused = (await agentPane(d.tmux, session)) !== null;
   if (!reused) {
     if (!d.runnable(program)) throw new Error(`command not found: ${program}`);
-    const r = await d.tmux(["new-session", "-d", "-s", session, "-c", d.cwd, "--", ...command]);
-    if (r.code !== 0) throw new Error(`tmux could not start session ${session}: ${r.stderr || `exit ${r.code}`}`);
+    await startAgent(session, command, d);
   }
-  writeLauncherRecord(d.stateDir, { session, profile, command });
+  writeLauncherRecord(d.stateDir, { session, profile });
   return { session, profile, reused };
 }
 
@@ -102,60 +157,57 @@ export interface LauncherSessionOptions extends Omit<TmuxSessionOptions, "profil
 }
 
 /**
- * The agent session for TG_TARGET=launcher: the tmux session named in the launcher's record,
- * read again on every call. The target is the session name, so tmux finds the session's current
- * pane each time, and a session restarted under the same name is reached again.
+ * The agent session for TG_TARGET=launcher: the agent's pane in the tmux session named in the
+ * launcher's record. Both are looked up again on every call, so an agent restarted through the
+ * launcher is reached again, and a session whose agent has exited is not.
  */
 export class LauncherSession implements PrimarySession {
-  private current: { key: string; session: TmuxSession } | null = null;
+  private following: string | null = null;
 
   constructor(private readonly opts: LauncherSessionOptions) {}
 
-  /** The tmux session the record names now, or null when there is no record. */
-  private follow(): TmuxSession | null {
+  /** The agent's pane now, or null when there is no record or the agent is not running. */
+  private async follow(): Promise<TmuxSession | null> {
     const rec = readLauncherRecord(this.opts.recordFile);
     if (!rec) {
-      if (this.current) this.opts.log?.("launcher: no session recorded; start the agent with tgrelay");
-      this.current = null;
+      if (this.following) this.opts.log?.("launcher: no session recorded; start the agent with tgrelay");
+      this.following = null;
       return null;
     }
-    const key = `${rec.session}\n${rec.profile}`;
-    if (this.current?.key !== key) {
-      const profile =
-        this.opts.profile !== "auto" ? this.opts.profile : rec.profile === "generic" ? null : PROFILES[rec.profile];
-      this.opts.log?.(`launcher: following tmux session ${rec.session}, profile ${profile ? profile.name : "generic"}`);
-      this.current = { key, session: new TmuxSession(`=${rec.session}:`, { ...this.opts, profile }) };
-    }
-    return this.current.session;
+    const profile =
+      this.opts.profile !== "auto" ? this.opts.profile : rec.profile === "generic" ? null : PROFILES[rec.profile];
+    const following = `${rec.session}, profile ${profile ? profile.name : "generic"}`;
+    if (this.following !== following) this.opts.log?.(`launcher: following tmux session ${following}`);
+    this.following = following;
+    const pane = await agentPane(this.opts.tmux, rec.session);
+    return pane === null ? null : new TmuxSession(pane, { ...this.opts, profile });
   }
 
   async exists(): Promise<boolean> {
-    return (await this.follow()?.exists()) ?? false;
+    return (await this.follow()) !== null;
   }
 
   async composer(): Promise<ComposerState> {
-    return (await this.follow()?.composer()) ?? "unknown";
+    return (await (await this.follow())?.composer()) ?? "unknown";
   }
 
   async send(text: string): Promise<boolean> {
-    return (await this.follow()?.send(text)) ?? false;
+    return (await (await this.follow())?.send(text)) ?? false;
   }
 }
 
 // --- Command line -------------------------------------------------------------
 
-const USAGE = `usage: tgrelay [-d] <agent command> [arguments...]
+const USAGE = `usage: tgrelay <agent command> [arguments...]
 
 Starts the agent in its own tmux session (tgrelay-<name>), or returns to that session when it is
 already running, and points the relay at it. Examples: tgrelay claude, tgrelay codex, tgrelay aider.
-
-  -d, --detach   start or reuse the session without attaching this terminal to it
 
 The relay follows the session started or reused last, when relay.env has TG_TARGET=launcher.
 Leave the session running with Ctrl-b then d; run the same command again to come back.`;
 
 function runnable(program: string, cwd: string): boolean {
-  if (!program.includes("/")) return Bun.which(program) !== null;
+  if (!program.includes("/")) return Bun.which(program, { cwd }) !== null;
   try {
     accessSync(resolve(cwd, program), constants.X_OK);
     return true;
@@ -164,45 +216,34 @@ function runnable(program: string, cwd: string): boolean {
   }
 }
 
-async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<number> {
-  let detach = false;
-  let i = 0;
-  for (; i < argv.length; i++) {
-    const a = argv[i]!;
-    if (a === "--") {
-      i++;
-      break;
-    }
-    if (a === "-h" || a === "--help") {
-      console.error(USAGE);
-      return 0;
-    }
-    if (a === "-d" || a === "--detach") {
-      detach = true;
-      continue;
-    }
-    if (a.startsWith("-")) {
-      console.error(`tgrelay: unknown option ${a}\n\n${USAGE}`);
-      return 1;
-    }
-    break;
-  }
-  const command = argv.slice(i);
-  if (command.length === 0) {
+async function main([cwd = "", ...command]: string[]): Promise<number> {
+  const first = command[0];
+  if (first === undefined) {
     console.error(USAGE);
     return 1;
   }
+  if (first === "-h" || first === "--help") {
+    console.error(USAGE);
+    return 0;
+  }
+  if (first.startsWith("-")) {
+    console.error(`tgrelay: unknown option ${first}\n\n${USAGE}`);
+    return 1;
+  }
 
-  const home = env.HOME ?? homedir();
-  const relayEnv = join(home, ".config", "telegram-relay", "relay.env");
-  const setting = (key: string) => env[key] || readEnvFileValue(relayEnv, key) || "";
-  const stateDir = setting("TG_STATE_DIR") || join(home, ".local", "state", "telegram-relay");
-  const target = setting("TG_TARGET") || setting("FM_SUPERVISOR_TARGET");
+  const { stateDir, target } = readLauncherSettings(process.env.HOME ?? homedir());
   const setup = `${join(import.meta.dir, "..", "install.sh")} --setup`;
 
   let result: LaunchResult;
   try {
-    result = await launch(command, { tmux: runTmux, cwd: process.cwd(), stateDir, runnable: (p) => runnable(p, process.cwd()) });
+    result = await launch(command, {
+      tmux: runTmux,
+      cwd,
+      environment: await Bun.stdin.text(),
+      stateDir,
+      runnable: (p) => runnable(p, cwd),
+      sleep: (ms) => Bun.sleep(ms),
+    });
   } catch (err) {
     console.error(`tgrelay: ${(err as Error).message}`);
     return 1;
@@ -223,15 +264,11 @@ async function main(argv: string[], env: NodeJS.ProcessEnv): Promise<number> {
         `${setup} and choose it, or set TG_TARGET=${LAUNCHER_TARGET} in relay.env and restart the relay.`,
     );
   }
-  if (detach) {
-    console.error(`tgrelay: left it running in the background. Run tgrelay ${command[0]} to open it.`);
-    return 0;
-  }
   console.error("tgrelay: to leave the agent running and close this view, press Ctrl-b, then d.");
   console.log(session);
   return 0;
 }
 
 if (import.meta.main) {
-  process.exit(await main(process.argv.slice(2), process.env));
+  process.exit(await main(process.argv.slice(2)));
 }

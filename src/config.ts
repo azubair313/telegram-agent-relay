@@ -77,25 +77,22 @@ export function launcherRecordFile(stateDir: string): string {
 }
 
 /**
- * The value a KEY=VALUE env file gives key, or undefined when no line sets it. The last line
- * wins, as when the shell reads the file. Handles comments, `export` and surrounding quotes only.
+ * The settings relay.env gives the launcher, read with sh in a clean environment, as the launchd
+ * agent reads them.
  */
-export function readEnvFileValue(path: string, key: string): string | undefined {
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    return undefined;
-  }
-  let value: string | undefined;
-  for (const raw of text.split("\n")) {
-    const line = raw.trim().replace(/^export\s+/, "");
-    if (line.startsWith("#") || !line.includes("=")) continue;
-    const eq = line.indexOf("=");
-    if (line.slice(0, eq).trim() !== key) continue;
-    value = line.slice(eq + 1).trim().replace(/^(["'])(.*)\1$/, "$2");
-  }
-  return value;
+export function readLauncherSettings(home: string): { stateDir: string; target: string } {
+  const script =
+    '[ -f "$1" ] || exit 0; set -a; . "$1" >/dev/null 2>&1; ' +
+    'printf "%s\\n%s" "${TG_STATE_DIR:-}" "${TG_TARGET-${FM_SUPERVISOR_TARGET:-}}"';
+  const r = Bun.spawnSync(["/bin/sh", "-c", script, "sh", join(home, ".config", "telegram-relay", "relay.env")], {
+    env: { HOME: home, PATH: "/usr/bin:/bin" },
+  });
+  const [stateDir = "", target = ""] = r.stdout.toString().split("\n");
+  return { stateDir: stateDir || defaultStateDir(home), target };
+}
+
+function defaultStateDir(home: string): string {
+  return join(home, ".local", "state", "telegram-relay");
 }
 
 /** Replace every occurrence of the token in text, so errors can be printed safely. */
@@ -151,7 +148,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const legacyTarget = env.FM_SUPERVISOR_TARGET ?? "";
   const firstmate = onOff(env.TG_FIRSTMATE) ?? legacyTarget !== "";
   const fmHome = env.FM_HOME ?? join(home, "repos", "firstmate");
-  const stateDir = env.TG_STATE_DIR || join(home, ".local", "state", "telegram-relay");
+  const stateDir = env.TG_STATE_DIR || defaultStateDir(home);
   return {
     token,
     accessFile: env.TG_ACCESS_FILE || join(channelDir, "access.json"),
