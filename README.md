@@ -585,8 +585,9 @@ restarts. When tmux is installed, it also runs `tgrelay` with real tmux, on a pr
 `test/installer.test.ts` pipes `install.sh` into `sh` as
 the one-line installer does, against a local copy of a release: the OS and CPU mapping, and refusal
 of a checksum mismatch. `test/binary.test.ts` compiles the `telegram-relay` executable, installs it
-that way and runs the guided setup, `tg-reply`, `tgrelay` and the relay with it, with Bun off the
-`PATH`. The tests never touch your own Telegram, agent or tmux sessions.
+that way and runs the guided setup (including the offer to install tmux), `tg-reply`, `tgrelay` (with
+real tmux, when it is installed) and the relay with it, with Bun off the `PATH`. The tests never
+touch your own Telegram, agent or tmux sessions.
 
 ## Releases
 

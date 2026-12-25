@@ -1,5 +1,5 @@
-// `telegram-relay` - the relay, tg-reply and the guided setup in one program. This is the entry
-// point of the self-contained executable that `bun build --compile` makes for each release
+// `telegram-relay` - the relay, tg-reply, tgrelay and the guided setup in one program. This is the
+// entry point of the self-contained executable that `bun build --compile` makes for each release
 // (scripts/build-release.sh); it also runs from a clone with `bun run src/cli.ts`.
 //
 //   telegram-relay setup            guided setup: tmux, bot token, agent, pairing, service, reply rule

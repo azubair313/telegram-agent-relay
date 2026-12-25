@@ -1,7 +1,9 @@
 // The compiled telegram-relay executable, end to end: install.sh installs it from a local copy of
 // a release, then its guided setup runs against a temporary HOME, with Bun off the PATH (a bun
 // shim fails the test if anything calls it), systemctl and tmux shims, and a fake Telegram server
-// reached through TG_API_BASE. Nothing touches the machine's real service manager, config or bot.
+// reached through TG_API_BASE. The tgrelay test uses real tmux instead, on a private socket folder,
+// and is skipped when tmux is not installed. Nothing touches the machine's
+// real service manager, config or bot.
 //
 // It compiles the executable for this machine, or tests the one named by RELAY_BINARY (CI runs
 // it on the release builds).
