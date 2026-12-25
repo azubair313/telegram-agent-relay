@@ -7,9 +7,10 @@
 
 import { readAllowlist } from "./allowlist.ts";
 import { cleanupOldFiles } from "./attachments.ts";
-import { loadConfig, redact, type Config } from "./config.ts";
+import { LAUNCHER_TARGET, launcherRecordFile, loadConfig, redact, type Config } from "./config.ts";
 import { FirstmateInbox, NoInbox, type Inbox } from "./inbox.ts";
 import { configProblem, requireSessionTarget } from "./config.ts";
+import { LauncherSession } from "./launcher.ts";
 import { handleUpdate, VOICE_TIMEOUT_MS, type RelayDeps } from "./relay.ts";
 import { profileByName } from "./profiles.ts";
 import { FirstmateSession, type PrimarySession } from "./session.ts";
@@ -33,18 +34,25 @@ function envInt(env: NodeJS.ProcessEnv, name: string, fallback: number): number 
 /**
  * The tmux session for the agent. TG_PROFILE auto detects the agent from the pane's
  * process name, then from the screen, and keeps trying until the agent is recognised;
- * until then the generic mode is used.
+ * until then the generic mode is used. TG_TARGET=launcher follows the session that tgrelay
+ * started last, with the profile tgrelay chose from the command unless TG_PROFILE names one.
  */
 function tmuxSession(cfg: Config, log: (line: string) => void): PrimarySession {
   const profile = profileByName(cfg.profile);
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  if (cfg.target === LAUNCHER_TARGET) {
+    log(`target: the launcher's session (tgrelay); profile: ${profile === "auto" ? "from the launcher" : profile ? profile.name : "generic"}`);
+    return new LauncherSession({
+      recordFile: launcherRecordFile(cfg.stateDir),
+      profile,
+      stableMs: cfg.stableMs,
+      tmux: runTmux,
+      log,
+      sleep,
+    });
+  }
   log(`profile: ${profile === "auto" ? "auto (detected from the pane when the agent is seen)" : profile ? profile.name : "generic"}`);
-  return new TmuxSession(cfg.target, {
-    profile,
-    stableMs: cfg.stableMs,
-    tmux: runTmux,
-    log,
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  });
+  return new TmuxSession(cfg.target, { profile, stableMs: cfg.stableMs, tmux: runTmux, log, sleep });
 }
 
 export async function main(): Promise<number> {

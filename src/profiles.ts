@@ -173,6 +173,18 @@ export function detectProfile(command: string, screen: string): AgentProfile | n
   return null;
 }
 
+/**
+ * The profile for an agent started by this command, for the launcher. Only the program's
+ * name counts, not its arguments; an unknown program gives "generic".
+ */
+export function profileForCommand(command: string): ProfileName | "generic" {
+  const base = command.trim().split("/").pop() ?? "";
+  for (const name of PROFILE_NAMES) {
+    if (PROFILES[name].commands.includes(base)) return name;
+  }
+  return "generic";
+}
+
 /** Resolve the TG_PROFILE setting. "generic" and "auto" with no match give null. */
 export function profileByName(choice: string): AgentProfile | null | "auto" {
   if (choice === "auto") return "auto";

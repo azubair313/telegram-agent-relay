@@ -12,7 +12,8 @@
 # From a clone (contributors), it installs from source with Bun instead:
 #   ./install.sh              install the service and the config template; do not start it
 #   ./install.sh --now        install the service and start it now
-#   ./install.sh --setup      guided setup: bot token, agent pane, pairing, start, test message
+#   ./install.sh --setup      guided setup: tmux, bot token, agent (launcher or pane), pairing,
+#                             start, test message
 # See scripts/setup.sh. Without --setup it never writes the bot token.
 set -eu
 

@@ -2,9 +2,11 @@
 // shims on PATH that only record their arguments, and Telegram is a local fake server, so
 // nothing here touches the machine's real service manager, config or bot.
 
-import { describe, expect, test, beforeEach, afterEach } from "bun:test";
+import { describe, expect, test, beforeEach, afterEach, beforeAll, afterAll } from "bun:test";
 import {
   chmodSync,
+  readdirSync,
+  symlinkSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -32,8 +34,11 @@ function shim(name: string, body: string): void {
   chmodSync(p, 0o755);
 }
 
-/** Panes: work:0 (%0) and firstmate:0 (%5) run in ~/agent; work:1 (%1), the setup's own, in ~/shell. Session 7 exists too. */
-function setupShims(opts: { uname?: string; panes?: string[] } = {}): void {
+/**
+ * Panes: work:0 (%0) and firstmate:0 (%5) run in ~/agent; work:1 (%1), the setup's own, in ~/shell. Session 7 exists too.
+ * With tmux false, the tmux shim is kept aside as tmux.pending, for a package manager shim to install.
+ */
+function setupShims(opts: { uname?: string; panes?: string[]; tmux?: boolean } = {}): void {
   // The .waiting file stands for a service between automatic restarts: not running, but not stopped.
   shim(
     "systemctl",
@@ -62,7 +67,7 @@ esac`,
   );
   const panes = opts.panes ?? ["work:0.0  claude", "work:1.0  bash"];
   shim(
-    "tmux",
+    opts.tmux === false ? "tmux.pending" : "tmux",
     `case "$1" in
   list-panes) printf '%s\\n' ${panes.map((p) => `'${p}'`).join(" ")} ;;
   has-session) [ "$3" = "=7" ] ;;
@@ -76,6 +81,30 @@ esac`,
 esac`,
   );
   if (opts.uname) shim("uname", `echo "${opts.uname}"`);
+}
+
+/** A copy of the system's command directories without tmux, so a run can find tmux missing. */
+let noTmuxBin: string;
+beforeAll(() => {
+  noTmuxBin = mkdtempSync(join(tmpdir(), "tg-install-notmux-"));
+  for (const dir of ["/usr/bin", "/bin"]) {
+    let names: string[] = [];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (name === "tmux" || existsSync(join(noTmuxBin, name))) continue;
+      symlinkSync(join(dir, name), join(noTmuxBin, name));
+    }
+  }
+});
+afterAll(() => rmSync(noTmuxBin, { recursive: true, force: true }));
+
+/** The environment of env(), with tmux missing from PATH. */
+function noTmux(e: Record<string, string>): Record<string, string> {
+  return { ...e, PATH: `${shims}:${dirname(process.execPath)}:${noTmuxBin}` };
 }
 
 beforeEach(() => {
@@ -458,13 +487,41 @@ describe("install.sh --setup: new install", () => {
     expect(r.out).toContain("VOICE_BACKEND is none");
   });
 
-  test("Enter takes nothing when no pane, or more than one, runs a known agent", async () => {
-    for (const panes of [["work:0.0  vim", "work:1.0  bash"], ["work:0.0  claude", "work:1.0  bash", "work:2.0  codex"]]) {
-      const r = await pairedSetup(["", ""], panes);
-      expect(r.code).toBe(1);
-      expect(r.relayEnv).toContain("TG_TARGET=\n");
-      rmSync(join(home, "agent"), { recursive: true });
-      rmSync(join(home, "shell"), { recursive: true });
+  test("Enter takes the launcher when no pane runs a known agent, and nothing when more than one does", async () => {
+    const none = await pairedSetup(["", "", "-"], ["work:0.0  vim", "work:1.0  bash"]);
+    expect(none.code).toBe(0);
+    expect(none.err).toContain("[launcher]: ");
+    expect(none.relayEnv).toContain("TG_TARGET=launcher\n");
+    rmSync(join(home, "agent"), { recursive: true });
+    rmSync(join(home, "shell"), { recursive: true });
+    const two = await pairedSetup(["", ""], ["work:0.0  claude", "work:1.0  bash", "work:2.0  codex"]);
+    expect(two.code).toBe(1);
+    expect(two.relayEnv).toContain("TG_TARGET=\n");
+  });
+
+  test("L chooses the launcher: TG_TARGET=launcher, tgrelay linked, and the messages say to start the agent with tgrelay", async () => {
+    const r = await pairedSetup(["", "L", "-"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("L) The launcher: start your agent with tgrelay");
+    expect(r.relayEnv).toContain("TG_TARGET=launcher\n");
+    const link = join(home, ".local", "bin", "tgrelay");
+    expect(readlinkSync(link)).toBe(join(ROOT, "bin", "tgrelay"));
+    expect(r.sent.map((s) => s.text)).toEqual(["Relay connected. Messages you send here now go to the agent you start with tgrelay."]);
+    expect(r.out).toContain("Start your agent with tgrelay, for example: tgrelay claude");
+  });
+
+  test("the launcher is refused while the firstmate extra is on", async () => {
+    setupShims({ uname: "Linux" });
+    const files = writeExisting();
+    writeFileSync(files.relayEnv, "TG_TARGET=\nTG_FIRSTMATE=on\n");
+    const tg = fakeTelegram();
+    try {
+      const r = await runInstall(["--setup"], ["", "launcher", "1", "-"], env(tg.url));
+      expect(r.code).toBe(0);
+      expect(r.err).toContain("The launcher needs TG_BACKEND=tmux and the firstmate extra off");
+      expect(readFileSync(files.relayEnv, "utf8")).toContain("TG_TARGET=work:0.0\n");
+    } finally {
+      tg.stop();
     }
   });
 
@@ -526,6 +583,87 @@ describe("install.sh --setup: new install", () => {
     expect(r.code).toBe(1);
     expect(r.err).toContain("Claude Code Telegram plugin poller is running");
     expect(existsSync(join(channel, ".env"))).toBe(false);
+  });
+});
+
+describe("install.sh when tmux is missing", () => {
+  function packageManagers(): void {
+    shim("sudo", `echo "sudo $*" >> "${calls}"; exec "$@"`);
+    shim(
+      "apt-get",
+      `echo "apt-get $*" >> "${calls}"
+[ "$1" != install ] || { cp "${shims}/tmux.pending" "${shims}/tmux"; chmod +x "${shims}/tmux"; }`,
+    );
+    shim(
+      "brew",
+      `echo "brew $*" >> "${calls}"
+[ "$1" != install ] || { cp "${shims}/tmux.pending" "${shims}/tmux"; chmod +x "${shims}/tmux"; }`,
+    );
+  }
+
+  test("Linux: --setup names the sudo command, installs tmux after a yes, then lists the panes", async () => {
+    setupShims({ uname: "Linux", tmux: false });
+    packageManagers();
+    writeExisting();
+    const tg = fakeTelegram();
+    try {
+      const r = await runInstall(["--setup"], ["", "y", "", ""], noTmux(env(tg.url)));
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("tmux is not installed");
+      expect(r.out).toContain("sudo apt-get update && sudo apt-get install -y tmux (as administrator, through sudo");
+      expect(r.err).toContain("Install tmux now? [Y/n]");
+      const log = readFileSync(calls, "utf8");
+      expect(log).toContain("sudo apt-get update\n");
+      expect(log).toContain("sudo apt-get install -y tmux\n");
+      expect(r.out).toContain("tmux: installed");
+      expect(r.out).toContain("1) work:0.0  claude");
+    } finally {
+      tg.stop();
+    }
+  });
+
+  test("Linux: no means nothing is installed, and the setup goes on", async () => {
+    setupShims({ uname: "Linux", tmux: false });
+    packageManagers();
+    writeExisting();
+    const tg = fakeTelegram();
+    try {
+      const r = await runInstall(["--setup"], ["", "n", "", "y", ""], noTmux(env(tg.url)));
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("tmux: not installed. Install it before you use the relay.");
+      expect(readFileSync(calls, "utf8")).not.toMatch(/apt-get|sudo/);
+      expect(existsSync(join(shims, "tmux"))).toBe(false);
+    } finally {
+      tg.stop();
+    }
+  });
+
+  test("macOS: --setup installs tmux with Homebrew after a yes", async () => {
+    setupShims({ uname: "Darwin", tmux: false });
+    packageManagers();
+    writeExisting();
+    const tg = fakeTelegram();
+    try {
+      const r = await runInstall(["--setup"], ["", "y", "", ""], noTmux(env(tg.url)));
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("It can be installed with: brew install tmux\n");
+      const log = readFileSync(calls, "utf8");
+      expect(log).toContain("brew install tmux\n");
+      expect(log).not.toContain("sudo");
+      expect(r.out).toContain("tmux: installed");
+    } finally {
+      tg.stop();
+    }
+  });
+
+  test("plain install only says how to install tmux, and runs no package manager", async () => {
+    setupShims({ uname: "Linux", tmux: false });
+    packageManagers();
+    const r = await runInstall([], [], noTmux(env()));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("tmux: not installed");
+    expect(r.out).toContain("Or install it yourself: sudo apt-get update && sudo apt-get install -y tmux");
+    expect(readFileSync(calls, "utf8")).not.toMatch(/apt-get|sudo|brew/);
   });
 });
 

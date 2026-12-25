@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# tgrelay - start a terminal agent in its own tmux session and point the relay at it.
+#   tgrelay claude          tgrelay codex --model o3          tgrelay -d aider
+# The session is named tgrelay-<program>. Running the same command again returns to it.
+set -euo pipefail
+# Follow symlinks (such as ~/.local/bin/tgrelay from ./install.sh --setup) to the checkout.
+SRC="${BASH_SOURCE[0]}"
+while [ -L "$SRC" ]; do
+  LINK_DIR="$(cd -P "$(dirname "$SRC")" && pwd)"
+  SRC="$(readlink "$SRC")"
+  case "$SRC" in /*) ;; *) SRC="$LINK_DIR/$SRC" ;; esac
+done
+HERE="$(cd -P "$(dirname "$SRC")/.." && pwd)"
+BUN="$(command -v bun || true)"
+[ -n "$BUN" ] || BUN="$HOME/.bun/bin/bun"
+if ! command -v tmux >/dev/null 2>&1; then
+  echo "tgrelay: tmux is not installed. Run $HERE/install.sh --setup, which offers to install it." >&2
+  exit 1
+fi
+# src/launcher.ts prints the session name only when this terminal should attach to it.
+SESSION="$("$BUN" run "$HERE/src/launcher.ts" "$@")"
+[ -n "$SESSION" ] || exit 0
+if [ -n "${TMUX:-}" ]; then
+  exec tmux switch-client -t "=$SESSION"
+fi
+exec tmux attach-session -t "=$SESSION"

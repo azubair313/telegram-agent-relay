@@ -5,11 +5,12 @@ description: Set up the Telegram relay so the user can message their terminal ag
 
 # Set up the Telegram relay
 
-The relay lets one Telegram user talk to one agent session running in a tmux pane.
-Messages from Telegram are typed into that pane. Replies are sent back with `tg-reply`.
+The relay lets one Telegram user talk to one terminal agent session. Messages from Telegram are
+typed into the agent. Replies are sent back with `tg-reply`. The agent runs in tmux: either started
+by the launcher (`tgrelay claude`), which needs no tmux knowledge, or in a tmux pane the user picks.
 
-**Prefer the guided setup.** Ask the user to create the bot (step 1 below), start their agent
-in a tmux pane, and then run this in their own terminal:
+**Prefer the guided setup.** Ask the user to create the bot (step 1 below), and then run this in
+their own terminal:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/azubair313/telegram-agent-relay/main/install.sh | sh
@@ -21,12 +22,17 @@ starts the guided setup. If `telegram-relay` is already installed, the setup alo
 `telegram-relay setup`. From a clone of this repository, `./install.sh --setup` runs the same setup
 with Bun instead.
 
-The setup asks for the token without showing it, asks which tmux pane runs the agent (not the pane the
-setup runs in), pairs their Telegram account with a one-time code sent to the bot (only while the
-allowlist is empty), links `tg-reply` into `~/.local/bin`, starts the service (systemd on Linux,
-launchd on macOS), sends a "Relay connected" test message, and offers to add the reply rule to the
-agent's `CLAUDE.md` or `AGENTS.md`. Do not run it for them: it reads the token from the keyboard.
-Afterwards, do steps 7 (voice) and 8 (two-step verification) with them, then the test in step 10.
+The setup asks for the token without showing it, offers to install tmux if it is missing
+(and asks before it runs anything with sudo), asks whether to use the launcher (`L`) or which tmux pane runs the
+agent (not the pane the setup runs in), links `tg-reply` and `tgrelay` into `~/.local/bin`, pairs
+their Telegram account with a one-time code sent to the bot (only while the allowlist is empty),
+starts the service (systemd on Linux, launchd on macOS), sends a "Relay connected" test
+message, and offers to add the reply rule to the agent's `CLAUDE.md` or `AGENTS.md`. Do not run it
+for them: it reads the token from the keyboard.
+If they chose the launcher, ask them to start the agent in their own terminal with
+`tgrelay claude` (or `tgrelay codex`, `tgrelay gemini`, any agent command): it opens the agent in
+that terminal. Afterwards, do steps 7 (voice) and 8 (two-step verification) with them, then the
+test in step 10.
 On native Windows, tell them to use WSL2; `install.sh` prints the steps.
 In the steps below, `telegram-relay install --now` and `telegram-relay voice` are the executable's
 forms of a clone's `./install.sh --now` and `scripts/install-voice.sh`.
@@ -35,9 +41,9 @@ Use the manual steps below only if the guided setup cannot run. Follow them in o
 ask the user when a step needs them: creating the bot, reading their own Telegram id, or choosing
 an option. Never print, copy or store the bot token: not in chat, a file, a log or a commit.
 
-**Check the requirements first:** tmux (`tmux -V`), and an OS the relay supports: Linux with
-`systemd --user`, macOS, or WSL2 with systemd on Windows. Native Windows is not supported. Bun 1.4
-or later (`bun --version`) is needed only for an install from a clone.
+**Check the requirements first:** tmux (`tmux -V`; the guided setup offers to install it), and an OS
+the relay supports: Linux with `systemd --user`, macOS, or WSL2 with systemd on Windows. Native
+Windows is not supported. Bun 1.4 or later (`bun --version`) is needed only for an install from a clone.
 
 **Warnings to give the user before step 1:**
 
@@ -45,8 +51,8 @@ or later (`bun --version`) is needed only for an install from a clone.
   message the bot can make the agent act on this machine. Keep the allowlist to the one user.
 - The relay works without the Claude org Channels feature. If the user's organisation turned
   Channels off on purpose, ask the admin before setting this up.
-- Only terminal agents running in tmux are supported. Agents that run only in a desktop or IDE
-  window cannot receive input from the relay.
+- Only terminal agents are supported, started with `tgrelay` or running in a tmux pane. Agents
+  that run only in a desktop or IDE window cannot receive input from the relay.
 
 ## 1. Create the bot with BotFather
 
@@ -89,10 +95,16 @@ guided setup writes this file through pairing instead, so skip this step there.
 
 ## 4. Choose the target session
 
-1. Ask the user which tmux pane runs their agent. Run `tmux list-panes -a` and let them pick.
-   The target looks like `work:0`.
-2. Set `TG_TARGET` in `~/.config/telegram-relay/relay.env` to that target.
-3. Set `TG_PROFILE`. Use `auto` unless detection fails. The profiles are `claude-code`, `codex`,
+1. Ask the user whether they use tmux. If not, use the launcher: set `TG_TARGET=launcher` in
+   `~/.config/telegram-relay/relay.env`, link the command with
+   `ln -s ~/.local/bin/telegram-relay ~/.local/bin/tgrelay` (or, for a clone,
+   `ln -s <the checkout>/bin/tgrelay ~/.local/bin/tgrelay`), and ask the user to start the agent
+   in their own terminal with `tgrelay claude` (or another agent command). The relay follows that
+   session by name, also after the agent is restarted with `tgrelay`.
+2. Otherwise, ask which tmux pane runs their agent. Run `tmux list-panes -a` and let them pick.
+   The target looks like `work:0`. Set `TG_TARGET` in `relay.env` to that target.
+3. Set `TG_PROFILE`. Use `auto` unless detection fails. With the launcher, `auto` takes the
+   profile from the agent command. The profiles are `claude-code`, `codex`,
    `gemini`, `opencode`, `aider` and `cursor`. Use `generic` for any other terminal agent. The
    generic mode waits until the screen stops changing before it types.
 4. Leave `TG_FIRSTMATE=off` unless the user runs the firstmate supervisor.
@@ -160,7 +172,7 @@ with `ln -s ~/.local/bin/telegram-relay ~/.local/bin/tg-reply` (or, for a clone,
 ## 10. Run a two-way test
 
 1. Ask the user to send `hello` from Telegram to the bot.
-2. Confirm the agent receives a line that starts with `[telegram] hello` in its pane.
+2. Confirm the agent receives a line that starts with `[telegram] hello`.
 3. Ask the agent to reply. The reply must arrive in Telegram.
 4. Ask the user to send a voice note if voice is on. The reply shows `Heard: ...`.
 
