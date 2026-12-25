@@ -5,8 +5,6 @@
 import { describe, expect, test, beforeEach, afterEach, beforeAll, afterAll } from "bun:test";
 import {
   chmodSync,
-  readdirSync,
-  symlinkSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -21,6 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fakeTelegram, OTHER_TOKEN, TOKEN, USER } from "./fixtures/fake-telegram-server.ts";
 import { hostileProject } from "./fixtures/hostile-project.ts";
+import { noTmuxBin } from "./fixtures/no-tmux-bin.ts";
 
 const ROOT = join(import.meta.dir, "..");
 
@@ -83,28 +82,16 @@ esac`,
   if (opts.uname) shim("uname", `echo "${opts.uname}"`);
 }
 
-/** A copy of the system's command directories without tmux, so a run can find tmux missing. */
-let noTmuxBin: string;
+/** The system's command directories without tmux, so a run can find tmux missing. */
+let noTmuxDir: string;
 beforeAll(() => {
-  noTmuxBin = mkdtempSync(join(tmpdir(), "tg-install-notmux-"));
-  for (const dir of ["/usr/bin", "/bin"]) {
-    let names: string[] = [];
-    try {
-      names = readdirSync(dir);
-    } catch {
-      continue;
-    }
-    for (const name of names) {
-      if (name === "tmux" || existsSync(join(noTmuxBin, name))) continue;
-      symlinkSync(join(dir, name), join(noTmuxBin, name));
-    }
-  }
+  noTmuxDir = noTmuxBin();
 });
-afterAll(() => rmSync(noTmuxBin, { recursive: true, force: true }));
+afterAll(() => rmSync(noTmuxDir, { recursive: true, force: true }));
 
 /** The environment of env(), with tmux missing from PATH. */
 function noTmux(e: Record<string, string>): Record<string, string> {
-  return { ...e, PATH: `${shims}:${dirname(process.execPath)}:${noTmuxBin}` };
+  return { ...e, PATH: `${shims}:${dirname(process.execPath)}:${noTmuxDir}` };
 }
 
 beforeEach(() => {

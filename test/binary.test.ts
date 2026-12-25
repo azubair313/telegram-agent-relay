@@ -17,6 +17,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -26,6 +27,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fakeTelegram, TOKEN, USER } from "./fixtures/fake-telegram-server.ts";
 import { hostileProject } from "./fixtures/hostile-project.ts";
+import { noTmuxBin } from "./fixtures/no-tmux-bin.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const TARGET = `${process.platform}-${process.arch}`;
@@ -224,6 +226,54 @@ describe("the compiled executable", () => {
       rmSync(sockets, { recursive: true, force: true });
     }
   }, 20_000);
+
+  test("the binary's guided setup offers to install a missing tmux, then takes the launcher by default", async () => {
+    linuxShims();
+    // No pane runs a known agent, so Enter takes the launcher. tmux itself is missing until the
+    // package manager shim installs it.
+    shim(
+      "tmux",
+      `case "$1" in
+  list-panes) printf '%s\\n' 'work:1.0  bash' ;;
+  display-message) case "$5" in *pane_id*) echo %1 ;; *) echo "work:1.0" ;; esac ;;
+esac`,
+    );
+    renameSync(join(shims, "tmux"), join(shims, "tmux.pending"));
+    shim("sudo", `echo "sudo $*" >> "${calls}"; exec "$@"`);
+    shim(
+      "apt-get",
+      `echo "apt-get $*" >> "${calls}"
+[ "$1" != install ] || { cp "${shims}/tmux.pending" "${shims}/tmux"; chmod +x "${shims}/tmux"; }`,
+    );
+    const channel = join(home, ".claude", "channels", "telegram");
+    mkdirSync(channel, { recursive: true });
+    writeFileSync(join(channel, ".env"), `TELEGRAM_BOT_TOKEN=${TOKEN}\n`, { mode: 0o600 });
+    writeFileSync(join(channel, "access.json"), `{"allowFrom": ["${USER}"]}\n`);
+    const tg = fakeTelegram();
+    const noTmux = noTmuxBin();
+    try {
+      const env = { HOME: home, PATH: `${shims}:${noTmux}`, TMUX_PANE: "%1", TG_API_BASE: tg.url };
+      // Keep the token; yes, install tmux; Enter takes the launcher; Enter skips the reply rule.
+      const r = await run([binary, "setup"], ["", "y", "", ""], env);
+      expect(r.err).not.toContain("bun must not run");
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("sudo apt-get update && sudo apt-get install -y tmux (as administrator, through sudo");
+      expect(r.err).toContain("Install tmux now? [Y/n]");
+      expect(readFileSync(calls, "utf8")).toContain("sudo apt-get install -y tmux\n");
+      expect(r.out).toContain("tmux: installed");
+      expect(r.err).toContain("[launcher]: ");
+      expect(readFileSync(join(home, ".config", "telegram-relay", "relay.env"), "utf8")).toContain("\nTG_TARGET=launcher\n");
+      expect(readlinkSync(join(home, ".local", "bin", "tgrelay"))).toBe(binary);
+      expect(tg.sent).toEqual([
+        { chat_id: USER, text: "Relay connected. Messages you send here now go to the agent you start with tgrelay." },
+      ]);
+      expect(r.out).toContain("Start your agent with tgrelay, for example: tgrelay claude");
+      expect(r.out + r.err).not.toContain(TOKEN);
+    } finally {
+      tg.stop();
+      rmSync(noTmux, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   test("installs from a release and runs the whole guided setup without Bun or a clone", async () => {
     const relay = await installFromRelease();
