@@ -632,3 +632,7 @@ To build locally: `scripts/build-release.sh v0.0.0-dev linux-x64` writes `dist/`
 | `commands/tg-reply.md`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` | Claude Code plugin wrapper |
 | `docs/agents-md-snippet.md` | the reply rule for an agent's `AGENTS.md` |
 | `relay.env.example` | non-secret settings template |
+
+## License
+
+[MIT](LICENSE)
