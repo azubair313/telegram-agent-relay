@@ -87,12 +87,12 @@ detect_target() {
 install: native Windows is not supported.
   The relay needs tmux and a Unix service manager. Use WSL2 instead:
     1. In PowerShell as administrator: wsl --install   (then restart)
-    2. Open the Ubuntu app and install tmux there.
+    2. Open the Ubuntu app.
     3. Turn on systemd in WSL: add these lines to /etc/wsl.conf, then run wsl --shutdown
          [boot]
          systemd=true
     4. Run this installer again inside WSL.
-  Run your agent in tmux inside WSL too, so the relay can reach it.
+  Run your agent inside WSL too, for example with tgrelay claude.
 MSG
       exit 1
       ;;

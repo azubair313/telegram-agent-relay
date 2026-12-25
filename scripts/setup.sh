@@ -70,13 +70,13 @@ case "$OS" in
 install: native Windows is not supported.
   The relay needs tmux and a Unix service manager. Use WSL2 instead:
     1. In PowerShell as administrator: wsl --install   (then restart)
-    2. Open the Ubuntu app and install tmux there.
+    2. Open the Ubuntu app.
     3. Turn on systemd in WSL: add these lines to /etc/wsl.conf, then run wsl --shutdown
          [boot]
          systemd=true
     4. Inside WSL, run the one-line installer from the README, or clone this repository
        there and run ./install.sh --setup.
-  Run your agent in tmux inside WSL too, so the relay can reach it.
+  Run your agent inside WSL too, for example with tgrelay claude.
 MSG
     exit 1
     ;;
