@@ -1,5 +1,6 @@
 #!/bin/sh
-# install.sh - install the Telegram relay for the current user. User space only: no sudo.
+# install.sh - install the Telegram relay for the current user. User space only: no sudo, except
+# that the guided setup offers to install a missing tmux (see scripts/setup.sh).
 #
 # Without a clone or Bun, in one line:
 #   curl -fsSL https://raw.githubusercontent.com/azubair313/telegram-agent-relay/main/install.sh | sh
