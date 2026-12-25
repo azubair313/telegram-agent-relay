@@ -169,15 +169,15 @@ describe("install.sh: checks what it downloads", () => {
 });
 
 describe("install.sh: versions and the setup", () => {
-  test("--version and TG_RELAY_VERSION install that release", async () => {
+  test("--version <tag> and --version=<tag> install that release", async () => {
     machine("Darwin", "arm64");
     release("download/v1.2.3");
     const flag = await pipeInstall(["--version", "v1.2.3", "--no-setup"]);
     expect(flag.code).toBe(0);
     expect(flag.out).toContain("release v1.2.3");
     rmSync(installed());
-    const env = await pipeInstall(["--no-setup"], { TG_RELAY_VERSION: "v1.2.3" });
-    expect(env.code).toBe(0);
+    const joined = await pipeInstall(["--version=v1.2.3", "--no-setup"]);
+    expect(joined.code).toBe(0);
     expect(existsSync(installed())).toBe(true);
   });
 
@@ -216,4 +216,5 @@ test("run from a clone, install.sh hands over to the source install", async () =
   expect(await proc.exited).toBe(0);
   expect(out).toContain("setup.sh - install the Telegram relay");
   expect(out).toContain("--setup       guided setup");
+  expect(out).toEndWith("relay.env value without asking.\n");
 });

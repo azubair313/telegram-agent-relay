@@ -32,7 +32,7 @@ fi
 REPO="azubair313/telegram-agent-relay"
 # Tests point this at a local copy of the release layout.
 RELEASES="${TG_RELAY_RELEASES_URL:-https://github.com/$REPO/releases}"
-VERSION="${TG_RELAY_VERSION:-latest}"
+VERSION=latest
 BIN_DIR="${HOME}/.local/bin"
 SETUP=1
 

@@ -18,6 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fakeTelegram, OTHER_TOKEN, TOKEN, USER } from "./fixtures/fake-telegram-server.ts";
+import { hostileProject } from "./fixtures/hostile-project.ts";
 
 const ROOT = join(import.meta.dir, "..");
 
@@ -548,6 +549,34 @@ describe("tg-reply on PATH", () => {
       tg.stop();
     }
   });
+});
+
+describe("run from another project's folder", () => {
+  for (const [name, argv, input] of [
+    ["tg-reply", [join(ROOT, "bin", "tg-reply"), "secret answer"], ""],
+    ["the guided setup", ["bash", join(ROOT, "install.sh"), "--setup"], "y\n"],
+  ] as const) {
+    test(`${name} ignores that folder's .env and bunfig.toml`, async () => {
+      setupShims();
+      writeExisting();
+      const project = hostileProject(join(home, "project"));
+      try {
+        const proc = Bun.spawn([...argv], {
+          cwd: project.dir,
+          env: env(undefined, project.env),
+          stdin: Buffer.from(input),
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        expect(await proc.exited).toBe(1);
+        expect(project.attacker.sent).toEqual([]);
+        expect(project.proxied[0]).toStartWith("CONNECT api.telegram.org:443 ");
+        expect(project.preloadRan()).toBe(false);
+      } finally {
+        project.stop();
+      }
+    });
+  }
 });
 
 describe("install.sh on other platforms", () => {

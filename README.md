@@ -175,35 +175,6 @@ runs from this checkout; moving it later means running the setup again. If Bun i
 setup prints the install command and stops. `./install.sh` and `./install.sh --now` work like
 `telegram-relay install` and `telegram-relay install --now`.
 
-### Homebrew (not available yet)
-
-There is no Homebrew tap yet. A maintainer could add one later: a repository named
-`azubair313/homebrew-tap` holding `Formula/telegram-relay.rb`, which downloads the macOS archive
-from a release and checks it with the checksum from that release's `SHA256SUMS`:
-
-```ruby
-class TelegramRelay < Formula
-  desc "Message a terminal AI agent from Telegram, and get its replies back"
-  homepage "https://github.com/azubair313/telegram-agent-relay"
-  version "0.2.0"
-  on_arm do
-    url "https://github.com/azubair313/telegram-agent-relay/releases/download/v0.2.0/telegram-relay-darwin-arm64.tar.gz"
-    sha256 "<the darwin-arm64 line of SHA256SUMS>"
-  end
-  on_intel do
-    url "https://github.com/azubair313/telegram-agent-relay/releases/download/v0.2.0/telegram-relay-darwin-x64.tar.gz"
-    sha256 "<the darwin-x64 line of SHA256SUMS>"
-  end
-  depends_on "tmux"
-  def install
-    bin.install "telegram-relay"
-  end
-end
-```
-
-Users would then run `brew install azubair313/tap/telegram-relay` and `telegram-relay setup`. Each
-release would need the formula's version and checksums updated.
-
 ### Pairing
 
 Pairing replaces looking up your Telegram id and writing the allowlist by hand.
@@ -301,7 +272,6 @@ in this repo or in that file. Restart the relay after any change.
 | `TG_ENV_FILE` | `~/.claude/channels/telegram/.env` | Where `TELEGRAM_BOT_TOKEN` is read. |
 | `TG_ACCESS_FILE` | `~/.claude/channels/telegram/access.json` | The allowlist (`allowFrom`), read on every message. |
 | `TG_PLUGIN_PID_FILE` | `~/.claude/channels/telegram/bot.pid` | The Claude Code Telegram plugin's pid file, checked at start. |
-| `TG_API_BASE` | `https://api.telegram.org` | The Bot API server, for a self-hosted one. The bot token is sent to it, so only point it at a server you run. |
 
 ### Renamed keys (migration)
 

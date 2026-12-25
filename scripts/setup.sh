@@ -52,7 +52,7 @@ case "${1:-}" in
   "") ;;
   --now) MODE=now ;;
   --setup) MODE=setup ;;
-  -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) die "unknown argument: $1" ;;
 esac
 [ "$#" -le 1 ] || die "give one option at most"
@@ -123,7 +123,7 @@ relay_helper() {
   if [ -n "$RELAY_BIN" ]; then
     "$RELAY_BIN" helper "$@"
   else
-    "$BUN" run "$PROJECT_DIR/src/setup.ts" "$@"
+    ( cd "$PROJECT_DIR" && "$BUN" run --no-env-file src/setup.ts "$@" )
   fi
 }
 

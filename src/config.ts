@@ -34,11 +34,11 @@ export interface Config {
   pluginPidFile: string;
   /** This project's bin/tg-session.sh helper, used only with the firstmate extra. */
   sessionHelper: string;
-  /** Bot API server: api.telegram.org, or TG_API_BASE (a self-hosted Bot API server, or a test fake). */
+  /** Bot API server: always api.telegram.org outside the tests. */
   apiBase: string;
 }
 
-/** The Bot API server from TG_API_BASE, else api.telegram.org. Only http and https URLs are accepted. */
+/** api.telegram.org. TG_API_BASE exists for the tests only, to reach a fake server; it is not a user setting. */
 export function apiBaseFrom(env: NodeJS.ProcessEnv = process.env): string {
   const raw = env.TG_API_BASE?.trim();
   if (!raw) return TELEGRAM_API;

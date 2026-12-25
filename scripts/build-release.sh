@@ -54,7 +54,8 @@ for t in "${targets[@]}"; do
   mkdir -p "$WORK/$t"
   out="$WORK/$t/telegram-relay"
   echo "build: $t ($bt)"
-  "$BUN" build --compile --target="$bt" --define "RELAY_VERSION=\"$version\"" \
+  "$BUN" build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
+    --target="$bt" --define "RELAY_VERSION=\"$version\"" \
     "$ROOT/src/cli.ts" --outfile "$out"
   if [[ "$t" == darwin-* ]]; then
     if [ "$(uname -s)" = Darwin ]; then

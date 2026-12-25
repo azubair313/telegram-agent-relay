@@ -97,7 +97,7 @@ describe("TG_API_BASE", () => {
     expect(apiBaseFrom({ TG_API_BASE: " " })).toBe("https://api.telegram.org");
   });
 
-  test("names a self-hosted Bot API server, without a trailing slash", () => {
+  test("points the tests at a fake server, without a trailing slash", () => {
     expect(loadConfig({ ...base(), TG_API_BASE: "http://127.0.0.1:8081/" }).apiBase).toBe("http://127.0.0.1:8081");
   });
 

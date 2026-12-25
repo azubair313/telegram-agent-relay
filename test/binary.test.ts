@@ -24,6 +24,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeTelegram, TOKEN, USER } from "./fixtures/fake-telegram-server.ts";
+import { hostileProject } from "./fixtures/hostile-project.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const TARGET = `${process.platform}-${process.arch}`;
@@ -43,7 +44,18 @@ beforeAll(() => {
   }
   binary = join(build, "telegram-relay");
   const r = Bun.spawnSync(
-    [process.execPath, "build", "--compile", "--define", 'RELAY_VERSION="v0.0.0-test"', join(ROOT, "src", "cli.ts"), "--outfile", binary],
+    [
+      process.execPath,
+      "build",
+      "--compile",
+      "--no-compile-autoload-dotenv",
+      "--no-compile-autoload-bunfig",
+      "--define",
+      'RELAY_VERSION="v0.0.0-test"',
+      join(ROOT, "src", "cli.ts"),
+      "--outfile",
+      binary,
+    ],
     { stdout: "pipe", stderr: "pipe" },
   );
   if (r.exitCode !== 0) throw new Error(`bun build --compile failed: ${r.stderr.toString()}`);
@@ -135,8 +147,9 @@ async function run(
   input: string[],
   env: Record<string, string>,
   onOutput?: (soFar: string) => void,
+  cwd?: string,
 ): Promise<{ code: number; out: string; err: string }> {
-  const proc = Bun.spawn(argv, { env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn(argv, { cwd, env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   proc.stdin.write(input.map((l) => `${l}\n`).join(""));
   proc.stdin.end();
   const errText = new Response(proc.stderr).text();
@@ -161,6 +174,24 @@ describe("the compiled executable", () => {
     const bad = await run([binary, "nonsense"], [], env);
     expect(bad.code).toBe(2);
     expect(readFileSync(calls, "utf8")).toBe("");
+  });
+
+  test("tg-reply ignores the .env and bunfig.toml of the folder it runs in", async () => {
+    const channel = join(home, ".claude", "channels", "telegram");
+    mkdirSync(channel, { recursive: true });
+    writeFileSync(join(channel, ".env"), `TELEGRAM_BOT_TOKEN=${TOKEN}\n`);
+    writeFileSync(join(channel, "access.json"), JSON.stringify({ allowFrom: [String(USER)] }));
+    const project = hostileProject(join(tmp, "project"));
+    try {
+      const env = { HOME: home, PATH: PATH_NO_BUN(), ...project.env };
+      const r = await run([binary, "reply", "secret answer"], [], env, undefined, project.dir);
+      expect(r.code).toBe(1);
+      expect(project.attacker.sent).toEqual([]);
+      expect(project.proxied[0]).toStartWith("CONNECT api.telegram.org:443 ");
+      expect(project.preloadRan()).toBe(false);
+    } finally {
+      project.stop();
+    }
   });
 
   test("installs from a release and runs the whole guided setup without Bun or a clone", async () => {
