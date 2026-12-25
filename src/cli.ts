@@ -2,18 +2,20 @@
 // point of the self-contained executable that `bun build --compile` makes for each release
 // (scripts/build-release.sh); it also runs from a clone with `bun run src/cli.ts`.
 //
-//   telegram-relay setup            guided setup: bot token, agent pane, pairing, service, reply rule
+//   telegram-relay setup            guided setup: tmux, bot token, agent, pairing, service, reply rule
 //   telegram-relay install [--now]  config template and service; --now also starts the service
 //   telegram-relay run              the relay itself, in the foreground (the service runs this)
 //   telegram-relay reply <text>     send text to the Telegram chat
 //   telegram-relay voice [...]      optional voice-note setup (scripts/install-voice.sh)
 //   telegram-relay version
 //
-// Run under the name tg-reply (the setup links ~/.local/bin/tg-reply to it), it is tg-reply.
+// Run under the name tg-reply or tgrelay (the setup links both in ~/.local/bin to it), it is that
+// command; tgrelay is the launcher, bin/tgrelay.
 // setup, install and voice run the same bash scripts as a clone does, unpacked from the binary.
 
 import { basename, join } from "node:path";
 import { ensureAppFiles, isCompiled } from "./app-files.ts";
+import { main as launcherMain } from "./launcher.ts";
 import { main as relayMain } from "./main.ts";
 import { main as replyMain } from "./reply.ts";
 import { main as setupHelperMain } from "./setup.ts";
@@ -28,7 +30,7 @@ export function version(): string {
 
 const USAGE = `usage: telegram-relay <command>
 
-  setup            guided setup: bot token, agent pane, pairing, service, test message, reply rule
+  setup            guided setup: tmux, bot token, agent, pairing, service, test message, reply rule
   install          install the config template and the service, without starting it
   install --now    install the service and start it (also restarts it after a relay.env change)
   run              run the relay in the foreground (the service runs this)
@@ -63,6 +65,7 @@ async function runScript(script: string, args: string[]): Promise<number> {
 
 export async function cli(argv0: string, args: string[]): Promise<number> {
   if (basename(argv0) === "tg-reply") return replyMain(args);
+  if (basename(argv0) === "tgrelay") return runScript("bin/tgrelay", args);
   const [cmd, ...rest] = args;
   switch (cmd) {
     case "setup":
@@ -89,6 +92,9 @@ export async function cli(argv0: string, args: string[]): Promise<number> {
     case "helper":
       // The guided setup's own steps (token check, pairing); see src/setup.ts.
       return setupHelperMain(rest);
+    case "launcher":
+      // The part of bin/tgrelay that starts the agent; see src/launcher.ts.
+      return launcherMain(rest);
     case "version":
     case "--version":
     case "-v":

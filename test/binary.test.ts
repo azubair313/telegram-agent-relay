@@ -19,10 +19,11 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fakeTelegram, TOKEN, USER } from "./fixtures/fake-telegram-server.ts";
 import { hostileProject } from "./fixtures/hostile-project.ts";
 
@@ -194,6 +195,36 @@ describe("the compiled executable", () => {
     }
   });
 
+  test.skipIf(Bun.which("tmux") === null)("tgrelay, a link to the binary, starts the agent in tmux with the caller's environment", async () => {
+    const link = join(tmp, "tgrelay");
+    symlinkSync(binary, link);
+    const project = join(tmp, "project");
+    mkdirSync(project);
+    shim("agentx", `env > "${tmp}/env"; printf '%s\\n' "$PWD" "$@" > "${tmp}/args"; exec sleep 60`);
+    const sockets = mkdtempSync(join(tmpdir(), "tg-tmux-"));
+    const env = { HOME: home, PATH: `${shims}:${dirname(Bun.which("tmux")!)}:/usr/bin:/bin`, TMUX_TMPDIR: sockets, MYKEY: "a b" };
+    try {
+      // Without a terminal, only the final attach fails.
+      const r = await run([link, "agentx", "two words"], [], env, undefined, project);
+      expect(r.err).toContain("tgrelay: started agentx in tmux session tgrelay-agentx (profile generic)");
+      expect(r.err).toContain("Run telegram-relay setup and choose the launcher");
+      expect(readFileSync(join(tmp, "args"), "utf8")).toBe(`${project}\ntwo words\n`);
+      const agentEnv = readFileSync(join(tmp, "env"), "utf8");
+      expect(agentEnv).toContain("MYKEY=a b\n");
+      expect(agentEnv).not.toContain("TG_RELAY_BIN");
+      expect(JSON.parse(readFileSync(join(home, ".local", "state", "telegram-relay", "launcher.json"), "utf8"))).toEqual({
+        session: "tgrelay-agentx",
+        profile: "generic",
+      });
+      const again = await run([link, "agentx"], [], env, undefined, project);
+      expect(again.err).toContain("tgrelay-agentx is already running");
+      expect(readFileSync(calls, "utf8")).toBe("");
+    } finally {
+      Bun.spawnSync(["tmux", "kill-server"], { env });
+      rmSync(sockets, { recursive: true, force: true });
+    }
+  }, 20_000);
+
   test("installs from a release and runs the whole guided setup without Bun or a clone", async () => {
     const relay = await installFromRelease();
     linuxShims();
@@ -236,6 +267,7 @@ describe("the compiled executable", () => {
         readFileSync(join(ROOT, "src", "voice", "whisper_worker.py"), "utf8"),
       );
 
+      expect(readlinkSync(join(home, ".local", "bin", "tgrelay"))).toBe(relay);
       const link = join(home, ".local", "bin", "tg-reply");
       expect(lstatSync(link).isSymbolicLink()).toBe(true);
       expect(readlinkSync(link)).toBe(relay);

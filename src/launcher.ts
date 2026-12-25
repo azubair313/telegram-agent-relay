@@ -14,6 +14,7 @@
 import { accessSync, constants, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { isCompiled } from "./app-files.ts";
 import { LAUNCHER_TARGET, launcherRecordFile, readLauncherSettings } from "./config.ts";
 import { PROFILE_NAMES, PROFILES, profileForCommand, type AgentProfile, type ProfileName } from "./profiles.ts";
 import type { ComposerState, PrimarySession } from "./session.ts";
@@ -216,7 +217,7 @@ function runnable(program: string, cwd: string): boolean {
   }
 }
 
-async function main([cwd = "", ...command]: string[]): Promise<number> {
+export async function main([cwd = "", ...command]: string[]): Promise<number> {
   const first = command[0];
   if (first === undefined) {
     console.error(USAGE);
@@ -232,7 +233,7 @@ async function main([cwd = "", ...command]: string[]): Promise<number> {
   }
 
   const { stateDir, target } = readLauncherSettings(process.env.HOME ?? homedir());
-  const setup = `${join(import.meta.dir, "..", "install.sh")} --setup`;
+  const setup = isCompiled() ? "telegram-relay setup" : `${join(import.meta.dir, "..", "install.sh")} --setup`;
 
   let result: LaunchResult;
   try {
