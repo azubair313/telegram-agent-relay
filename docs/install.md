@@ -24,13 +24,8 @@ account.
 There are two parts: the relay service, which you always need, and the Claude Code plugin, which is
 optional and only adds a setup skill and a `/tg-reply` command.
 
-**Before you start, read these two warnings:**
-
-- **A Telegram message carries the same weight as the keyboard.** Anyone who can message the bot can
-  make the agent act on your machine. Keep the allowlist to your own Telegram id, and keep the bot
-  token secret.
-- **The relay works without the Claude org Channels feature.** If your organisation turned Channels
-  off on purpose, check with your admin before you set this up.
+**Before you start, read [Before you install](security.md#before-you-install).** Anyone who can message
+the bot can make the agent act on your machine, and some organisations need an admin check first.
 
 ### 1. Create the bot (by hand)
 
