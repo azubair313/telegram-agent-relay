@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install-voice.sh - optional voice-note setup for telegram-relay.
+# install-voice.sh - optional voice-note setup. The executable runs it as: telegram-relay voice
 #
 # Usage:
 #   scripts/install-voice.sh --backend none

@@ -74,7 +74,7 @@ Do not use a group chat id. Group ids are negative and are never admitted.
 Write the config template with `telegram-relay install` (or `./install.sh` from a clone). It writes
 `~/.config/telegram-relay/relay.env` from `relay.env.example` and never overwrites an existing one;
 if the user already has one, edit it in place. Get the executable first, if needed, with the
-one-line installer above followed by `sh -s -- --no-setup`.
+one-line installer above, ending in `| sh -s -- --no-setup` instead of `| sh`.
 
 Create the access file for the Claude Telegram channel with the user's id. Its
 content is exactly:

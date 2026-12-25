@@ -338,7 +338,7 @@ has speech-to-text config. Otherwise voice is off.
 
 - **Off** (`none`): nothing to install, nothing leaves your machine.
 - **Local Whisper** (`whisper-local`): audio stays on your machine. Install it with
-  `scripts/install-voice.sh --backend whisper-local --model small` (or `medium`).
+  `telegram-relay voice --backend whisper-local --model small` (or `medium`).
 - **Cloud** (`openai-compatible`): audio goes to the provider you choose, and it bills your own
   account per minute of audio.
 
