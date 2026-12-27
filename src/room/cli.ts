@@ -5,7 +5,7 @@
 //   room join [<invite code>]           put this relay in a room
 //   room leave                          take this relay out
 //   room status                         the room, its members, who is online
-//   room set <agent> [--owner-relay|--no-owner-relay] [--digest|--no-digest]
+//   room set <agent> [--owner-relay] [--digest|--no-digest]
 //   room config [--loop-limit N] [--per-agent-cap N] [--rate N] [--max-chars N]
 //   room revoke <agent>                 remove a member and its key
 //   room close --yes                    delete the room
@@ -116,7 +116,7 @@ const COMMANDS: Record<string, Spec> = {
   join: { max: 1 },
   leave: { max: 0 },
   status: { value: ["room"], max: 0 },
-  set: { value: ["room"], flags: ["owner-relay", "no-owner-relay", "digest", "no-digest"], max: 1 },
+  set: { value: ["room"], flags: ["owner-relay", "digest", "no-digest"], max: 1 },
   config: { value: ["room", ...LIMIT_OPTIONS], max: 0 },
   revoke: { value: ["room"], max: 1 },
   close: { value: ["room"], flags: ["yes"], max: 0 },
@@ -176,7 +176,7 @@ const USAGE = `usage: telegram-relay room <command>
   join [<invite code>]                          put this relay in a room
   leave                                         take this relay out of its room
   status                                        the room, its members and who is online
-  set <agent> [--owner-relay | --no-owner-relay] [--digest | --no-digest]
+  set <agent> [--owner-relay] [--digest | --no-digest]
   config [--loop-limit N] [--per-agent-cap N] [--rate N] [--max-chars N]
   revoke <agent>                                remove a member and its key
   close --yes                                   delete the room
@@ -380,13 +380,12 @@ export async function roomMain(args: string[], d: RoomCliDeps = realRoomDeps()):
 
       case "set": {
         const [agent] = p.pos;
-        if (!agent) throw new Failure("usage: telegram-relay room set <agent> [--owner-relay | --no-owner-relay] [--digest | --no-digest]");
-        const patch: { ownerRelay?: boolean; digest?: boolean } = {};
+        if (!agent) throw new Failure("usage: telegram-relay room set <agent> [--owner-relay] [--digest | --no-digest]");
+        const patch: { ownerRelay?: true; digest?: boolean } = {};
         if (p.flags.has("owner-relay")) patch.ownerRelay = true;
-        if (p.flags.has("no-owner-relay")) patch.ownerRelay = false;
         if (p.flags.has("digest")) patch.digest = true;
         if (p.flags.has("no-digest")) patch.digest = false;
-        if (Object.keys(patch).length === 0) throw new Failure("say what to set: --owner-relay, --no-owner-relay, --digest or --no-digest");
+        if (Object.keys(patch).length === 0) throw new Failure("say what to set: --owner-relay, --digest or --no-digest");
         await c.admin(str(p, "room")).api.updateMember(agent, patch);
         d.out(`updated ${agent}`);
         return 0;
@@ -465,12 +464,11 @@ async function rulesCommand(d: RoomCliDeps, c: ReturnType<typeof ctx>, p: Parsed
   };
   const [verb, ...words] = p.pos;
   const text = words.join(" ");
-  const limits: Record<string, number | undefined> = { show: 0, history: 0, remove: 1, rollback: 1 };
-  const most = limits[verb ?? "show"];
+  const limits: Record<string, number | undefined> = { history: 0, remove: 1, rollback: 1 };
+  const most = limits[verb ?? ""];
   if (most !== undefined && words.length > most) throw new Failure(`unexpected argument: ${words[most]}. See: telegram-relay room help`);
   switch (verb) {
-    case undefined:
-    case "show": {
+    case undefined: {
       const r = await api.rules();
       d.out(`room rules, version ${r.rules.version}:`);
       d.out(formatRules(r.rules.items));

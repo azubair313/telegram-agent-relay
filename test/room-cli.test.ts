@@ -262,7 +262,7 @@ describe("owner commands", () => {
 
   test("an unknown option or a stray argument is refused, and nothing is changed", async () => {
     const codes = await setup();
-    for (const args of [["invite", "qa", "--owner-realy"], ["set", "designer", "--no-digset"], ["set", "designer"], ["revoke", "firstmate", "designer"], ["close", "--yes=no"]]) {
+    for (const args of [["invite", "qa", "--owner-realy"], ["set", "designer", "--no-digset"], ["set", "designer"], ["set", "firstmate", "--no-owner-relay"], ["rules", "show"], ["revoke", "firstmate", "designer"], ["close", "--yes=no"]]) {
       err = [];
       expect(await run(args)).toBe(1);
       expect(err).toHaveLength(1);

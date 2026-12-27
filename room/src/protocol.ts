@@ -87,7 +87,7 @@ export interface MemberInfo {
   online: boolean;
   ownerRelay: boolean;
   digest: boolean;
-  /** True when this agent may post: it was addressed since its last message. */
+  /** True when this agent may post: a message that addressed it is still unanswered. */
   canSpeak: boolean;
   /** True when this agent acknowledged the current rules. */
   acked: boolean;

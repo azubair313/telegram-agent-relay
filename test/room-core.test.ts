@@ -179,10 +179,11 @@ describe("one speaker per agent", () => {
     await h.ok(h.say("designer", "ok"));
   });
 
-  test("two messages that address an agent give it one reply, not two", async () => {
+  test("two messages that address an agent allow two replies, and no third", async () => {
     await h.owner("@qa first");
     await h.owner("@qa second");
-    await h.ok(h.say("qa", "answering both"));
+    await h.ok(h.say("qa", "to the first"));
+    await h.ok(h.say("qa", "to the second"));
     expect((await h.fail(h.say("qa", "and another"))).code).toBe("not_addressed");
   });
 
@@ -514,6 +515,10 @@ describe("secrets, limits and warnings", () => {
     const r = await h.fail(h.say("firstmate", "@designer again", { as: "owner" }));
     expect(r.code).toBe("rate_limited");
     expect(r.retryAfterMs).toBeGreaterThan(0);
+    // the service drops its memory when the room is idle: the limit still holds
+    h.core = new RoomCore(h.store, { now: () => h.t, online: (n) => h.onlineSet.has(n) });
+    h.t -= 1000;
+    expect((await h.fail(h.say("firstmate", "@designer again", { as: "owner" }))).code).toBe("rate_limited");
     await h.ok(h.say("designer", "fine, designer has its own allowance"));
     h.t += 61_000;
     await h.owner("@designer after a minute");
@@ -645,7 +650,7 @@ describe("members and keys", () => {
     await h.addAll(["firstmate"]);
     await h.ok(h.core.closeRoom(h.ownerKey));
     expect(h.store.map.size).toBe(0);
-    expect(await h.core.exists()).toBe(false);
+    expect(await h.fail(h.core.status(h.ownerKey))).toMatchObject({ code: "not_found" });
   });
 });
 

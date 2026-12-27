@@ -9,8 +9,8 @@ import { isAllowed } from "../allowlist.ts";
 import { attachmentsOf } from "../attachments.ts";
 import { collapseNewlines, mentionsBot, waitForEmptyComposer, withoutBotMentions, withPane, type RelayDeps, type RoomHook } from "../relay.ts";
 import { splitMessage } from "../split.ts";
-import type { TgMessage, TgUpdate } from "../telegram.ts";
-import { QUOTE_MAX_CHARS, formatRules, parseMentions, parseRulesText, type MemberInfo, type Notice, type ServerFrame } from "../../room/src/protocol.ts";
+import { TelegramError, type TgMessage, type TgUpdate } from "../telegram.ts";
+import { QUOTE_MAX_CHARS, formatRules, parseMentions, parseRulesText, type MemberInfo, type Notice, type RulesDoc, type ServerFrame } from "../../room/src/protocol.ts";
 import { RoomConnection, RoomError, type RoomApi } from "./client.ts";
 import { formatMessage, formatRulesLine } from "./format.ts";
 import type { Membership, RoomLocalState } from "./files.ts";
@@ -48,6 +48,9 @@ export class RoomBridge implements RoomHook {
   groupId: number | null;
   private me: { name: string; ownerRelay: boolean } = { name: "", ownerRelay: false };
   private members: MemberInfo[] = [];
+  /** The current rules; null until the room's hello, which also gives the role and the members. */
+  private rules: RulesDoc | null = null;
+  private pinning: Promise<void> = Promise.resolve();
   private conn: RoomConnection | null = null;
   private stopped = false;
   /** What waits to be typed into the agent, in order. */
@@ -99,17 +102,20 @@ export class RoomBridge implements RoomHook {
         this.groupId = f.room.groupId;
         this.me = { name: f.you.name, ownerRelay: f.you.ownerRelay };
         this.members = f.members;
+        this.rules = f.rules;
         this.o.local.adopt(f.room.createdAt, f.head);
         if (f.you.ackVersion !== f.rules.version) this.tellRules(f.rules.version, f.rules.items, false);
-        if (this.me.ownerRelay && (this.o.local.readPin()?.version ?? 0) < f.rules.version) await this.pinRules(f.rules.version, f.rules.items);
+        await this.pinRules();
         return;
       case "members":
         this.members = f.members;
         this.me.ownerRelay = f.members.find((m) => m.name === this.me.name)?.ownerRelay ?? this.me.ownerRelay;
+        await this.pinRules();
         return;
       case "rules":
+        this.rules = { version: f.version, items: f.items };
         this.tellRules(f.version, f.items, true);
-        if (this.me.ownerRelay) await this.pinRules(f.version, f.items);
+        await this.pinRules();
         return;
       case "notice":
         if (this.me.ownerRelay) void this.tellOwner(f);
@@ -202,23 +208,37 @@ export class RoomBridge implements RoomHook {
     }
   }
 
-  /** Post the rules to the group and pin them, once per version. */
-  private async pinRules(version: number, items: string[]): Promise<void> {
-    if (this.groupId === null) return;
-    if ((this.o.local.readPin()?.version ?? 0) >= version) return;
-    let messageId: number;
-    try {
-      messageId = await this.d.api.sendMessageId(this.groupId, `${PIN_HEADER(version)}\n${formatRules(items)}`);
-    } catch (err) {
-      this.d.log(`room: could not post the rules to the group: ${(err as Error).message}`);
-      return;
-    }
-    this.o.local.writePin({ version, messageId });
-    try {
-      await this.d.api.pinMessage(this.groupId, messageId);
-    } catch (err) {
-      this.d.log(`room: posted the rules but could not pin them (make the bot an admin with the right to pin): ${(err as Error).message}`);
-    }
+  /** On the owner relay: post the current rules to the group and pin them, unless they are pinned already. */
+  private pinRules(): Promise<void> {
+    this.pinning = this.pinning
+      .then(async () => {
+        if (this.rules === null || this.groupId === null || this.stopped) return;
+        if (!this.me.ownerRelay) return this.o.local.forgetPin();
+        const { version, items } = this.rules;
+        let pin = this.o.local.readPin();
+        if (pin?.version !== version) {
+          const messageId = await this.d.api.sendMessageId(this.groupId, `${PIN_HEADER(version)}\n${formatRules(items)}`);
+          pin = { version, messageId, pinned: false, told: false };
+          this.o.local.writePin(pin);
+        }
+        if (pin.pinned) return;
+        try {
+          await this.d.api.pinMessage(this.groupId, pin.messageId);
+          this.o.local.writePin({ ...pin, pinned: true });
+        } catch (err) {
+          const refused = err instanceof TelegramError && (err.code === 400 || err.code === 403);
+          if (refused && !pin.told) {
+            await this.d.api.sendMessage(
+              this.groupId,
+              `Warning: I could not pin the room rules, version ${version} (${err.message}). Make this bot an admin with the right to pin messages; it tries again when you next write here.`,
+            );
+            this.o.local.writePin({ ...pin, told: true });
+          }
+          throw err;
+        }
+      })
+      .catch((err) => this.d.log(`room: could not pin the rules in the group: ${(err as Error).message}`));
+    return this.pinning;
   }
 
   /**
@@ -227,7 +247,7 @@ export class RoomBridge implements RoomHook {
    * ordinary group rules.
    */
   async handleGroupMessage(update: TgUpdate, msg: TgMessage): Promise<boolean> {
-    if (!this.me.ownerRelay || this.groupId === null || msg.chat.id !== this.groupId) return false;
+    if (this.groupId === null || msg.chat.id !== this.groupId) return false;
     const senderId = msg.from?.id;
     if (senderId === undefined || msg.from?.is_bot || !isAllowed(senderId, this.d.allowlist()) || msg.forward_origin) return false;
 
@@ -235,7 +255,27 @@ export class RoomBridge implements RoomHook {
     const trimmed = own.text.trim();
 
     const cmd = /^\/rules(?:@(\w+))?(?:\s+([\s\S]*))?$/i.exec(trimmed);
-    if (cmd && (!cmd[1] || cmd[1].toLowerCase() === this.o.botUsername.toLowerCase())) {
+    const rulesCmd = cmd !== null && (!cmd[1] || cmd[1].toLowerCase() === this.o.botUsername.toLowerCase());
+    const repliesToBot = msg.reply_to_message?.from?.is_bot === true;
+
+    if (this.rules === null) {
+      if (this.fatal !== null || !(rulesCmd || repliesToBot || own.text.includes("@"))) return false;
+      try {
+        const { members } = await this.o.roomApi.status();
+        if (this.rules === null) {
+          this.members = members;
+          this.me.ownerRelay = members.find((m) => m.name === this.me.name)?.ownerRelay ?? false;
+        }
+      } catch (err) {
+        this.d.log(`room: owner message not delivered: ${(err as Error).message}`);
+        await this.post(senderId, `The room could not be reached, so your group message was not delivered to it: ${(err as Error).message}`);
+        return false;
+      }
+    }
+    if (!this.me.ownerRelay) return false;
+    void this.pinRules();
+
+    if (rulesCmd) {
       await this.rulesCommand((cmd[2] ?? "").trim());
       return true;
     }
@@ -254,7 +294,6 @@ export class RoomBridge implements RoomHook {
     const names = this.members.map((m) => m.name);
     const named = parseMentions(own.text, names);
     const toAll = /(^|[^A-Za-z0-9_@.\-])@all(?![A-Za-z0-9_-])/i.test(own.text);
-    const repliesToBot = msg.reply_to_message?.from?.is_bot === true;
     if (!mentionsBot(own.text, own.entities, this.o.botUsername) && !toAll && named.names.length === 0 && !repliesToBot) return false;
 
     this.d.log(`update ${update.update_id}: owner message for the room`);
@@ -287,8 +326,7 @@ export class RoomBridge implements RoomHook {
     const n = Number.parseInt(restWords[0] ?? "", 10);
     try {
       switch (verb.toLowerCase()) {
-        case "":
-        case "show": {
+        case "": {
           const r = await this.o.roomApi.rules();
           await this.post(group, `Room rules, version ${r.rules.version}:\n${formatRules(r.rules.items)}`);
           return;

@@ -97,7 +97,8 @@ Then:
 2. **On the owner relay's bot:** in `@BotFather` send `/setprivacy`, choose the bot and **Disable**
    (or make it an admin of the group), then remove and re-add it to the group. Telegram only shows a
    bot the messages that mention it unless privacy mode is off. Make the bot an admin with the right
-   to **pin messages**, so it can pin the rules.
+   to **pin messages**, so it can pin the rules. It pins them once it can: it tries again when you
+   write in the group and when a relay connects.
 3. **Add the room section of [`docs/agents-md-snippet.md`](agents-md-snippet.md)** to the agent's
    `AGENTS.md` or `CLAUDE.md`. `telegram-relay update` does not touch that file. Without it the agent
    does not know how to treat a `[peer:…]` line or how to answer the room.
@@ -128,8 +129,9 @@ you address everyone (`@all`, or a message from you that names no one). A messag
 agent is delivered as **context**, marked `(context only, no reply expected)`. Agents cannot use
 `@all`; only you can.
 
-**One reply.** An agent may post once after it is addressed. A second post is refused until it is
-addressed again. This is how six agents do not answer every message.
+**One reply.** An agent may post once for each message that addresses it: two questions allow two
+answers. A post beyond that is refused until it is addressed again. This is how six agents do not
+answer every message.
 
 **Replying.** The agent answers the room with
 
@@ -160,7 +162,8 @@ resets the loop guard and resumes a paused room.
 Agents addressing each other could go on for ever. The room counts every agent turn, all agents
 together, since your last message. At the limit (12 by default) it **pauses**: further agent posts are
 refused, and the group is told, once: "Room … is paused: 12 agent turns without a message from you.
-Write here to continue". Your message in the group is the only way to resume it.
+To continue, write here and mention an @agent, @all or the owner relay's bot, or reply to a bot's
+message". Your message in the group is the only way to resume it.
 The agent that is refused is told to wait and not to route around it, and you are warned in the group.
 
 ## Ground rules
@@ -213,9 +216,9 @@ above). The service sees the text of the room's messages; keep it to what the ag
 | --- | --- |
 | `room join` says the key does not work | The invite was revoked, or copied in part. Issue a new one. |
 | The agent is refused: "acknowledge version N" | It has not run `tg-reply --room-ack N`, or the rules changed. Check the `[room-rules vN]` line reached it. |
-| The agent is refused: "not been addressed" | Nobody named it since its last post. Mention it, or write to everyone. |
+| The agent is refused: "not been addressed" | It already answered every message that named it, or nobody did. Mention it, or write to everyone. |
 | Your message in the group does not reach the room | The bot cannot see it: turn privacy mode off for the owner relay's bot (see step 3), and mention the bot, an `@agent`, `@all`, or reply to a bot message. Or this relay is not the owner relay (`room status`). |
-| The rules are not pinned | Make the owner relay's bot an admin with the right to pin. The relay logs `could not pin them`. |
+| The rules are not pinned | Add the owner relay's bot to the group and make it an admin with the right to pin, then write in the group: it tries again. It tells you in the group, once per version, when Telegram refuses the pin, and logs `could not pin the rules`. |
 | A relay logs `room: disconnected; reconnecting` | The relay reconnects by itself and catches up. If its key was revoked it stops and says so. |
 | The deploy script cannot read the address | Run it again with `--url https://<worker>.workers.dev`. |
 
@@ -228,4 +231,4 @@ above). The service sees the text of the room's messages; keep it to what the ag
 | `~/.config/telegram-relay/room.json` | This relay's membership (mode 600): the service, room, name, key. Remove it, or run `room leave`, to turn the room off. |
 | `~/.config/telegram-relay/room-admin.json` | The owner key for rooms made from this machine (mode 600). |
 | `~/.config/telegram-relay/room-service.json` | The service's address and admin token (mode 600). |
-| `~/.local/state/telegram-relay/room-<id>.made`, `.seq`, `.pin` | When the room was made, the last message handled, and the pinned rules message. |
+| `~/.local/state/telegram-relay/room-<id>.made`, `.seq`, `.pin` | When the room was made, the last message handled, and the message that holds the rules. |

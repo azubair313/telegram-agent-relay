@@ -121,7 +121,7 @@ export class RoomApi {
   addMember(name: string, opts: { ownerRelay?: boolean; digest?: boolean } = {}): Promise<{ name: string; key: string }> {
     return this.call("POST", "/members", { name, ...opts });
   }
-  updateMember(name: string, patch: { ownerRelay?: boolean; digest?: boolean }): Promise<unknown> {
+  updateMember(name: string, patch: { ownerRelay?: true; digest?: boolean }): Promise<unknown> {
     return this.call("PATCH", `/members/${encodeURIComponent(name)}`, patch);
   }
   removeMember(name: string): Promise<unknown> {

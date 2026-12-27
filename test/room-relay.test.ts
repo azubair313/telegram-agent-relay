@@ -194,6 +194,7 @@ describe("a six-agent room", () => {
     const notices = everyPost().filter((t) => t.startsWith("Room bridge is paused"));
     expect(notices).toHaveLength(1);
     expect(notices[0]).toContain("6 agent turns");
+    expect(notices[0]).toContain("mention an @agent, @all or the owner relay's bot, or reply to a bot's message");
     // a further turn is refused, and the owner is warned in the group
     await expect(firstmate.say("one more @designer")).rejects.toThrow(/paused/);
     await eventually(() => everyPost().some((t) => t.startsWith("Warning: firstmate tried to post while the room is paused")), "a warning");
@@ -209,6 +210,33 @@ describe("a six-agent room", () => {
     w = await world(SIX);
     await expect(w.relays.qa.say("chiming in")).rejects.toThrow(/not been addressed/);
     expect(mirrored(w.relays.qa)).toEqual([]);
+  });
+});
+
+describe("before the relay is connected to the room", () => {
+  test("the owner's group messages and /rules commands still reach the room", async () => {
+    w = await world(["firstmate", "designer"], {}, { start: false });
+    const { firstmate, designer } = w.relays;
+    designer.start();
+    await eventually(() => designer.lines.length > 0, "designer online");
+    await firstmate.ownerWrites("@designer are you there?");
+    await eventually(() => designer.lines.some((l) => l.endsWith("are you there?")), "the owner's message");
+    await firstmate.ownerWrites("/rules add Be brief.");
+    expect((await designer.roomApi.rules()).rules.version).toBe(2);
+    await designer.ownerWrites("@designer_bot hello");
+    expect(designer.api.sent).toEqual([]);
+  });
+
+  test("the owner is told when the room cannot be reached", async () => {
+    w = await world(["firstmate"], {}, { start: false });
+    const { firstmate } = w.relays;
+    w.server.stop();
+    await firstmate.ownerWrites("lunch?");
+    expect(firstmate.api.sent).toEqual([]);
+    await firstmate.ownerWrites("@designer are you there?");
+    expect(firstmate.api.sent).toHaveLength(1);
+    expect(firstmate.api.sent[0]).toMatchObject({ chatId: OWNER });
+    expect(firstmate.api.sent[0].text).toContain("not delivered");
   });
 });
 
@@ -343,6 +371,60 @@ describe("rules in a room", () => {
     expect(firstmate.api.pinned).toHaveLength(1);
     expect(firstmate.groupPosts[0]).toContain("Room rules, version 1.");
     expect(designer.api.pinned).toHaveLength(0);
+  });
+
+  test("rules that could not be pinned are pinned later, posted once, and the owner is told once per version", async () => {
+    w = await world(["firstmate", "designer"], {}, { start: false });
+    const { firstmate, designer } = w.relays;
+    const warnings = () => firstmate.groupPosts.filter((t) => t.startsWith("Warning: I could not pin"));
+    const posted = (v: number) => firstmate.groupPosts.filter((t) => t.startsWith(`Room rules, version ${v}.`));
+    firstmate.api.pinFails = true;
+    firstmate.start();
+    await eventually(() => warnings().length === 1, "the owner told");
+    designer.start();
+    await eventually(() => w.server.online(w.room).length === 2, "online");
+    await firstmate.ownerWrites("just chatting");
+    await settle();
+    expect(warnings()).toHaveLength(1);
+    await firstmate.roomApi.editRules({ op: "add", text: "Be brief." });
+    await eventually(() => warnings().length === 2, "the owner told of version 2");
+
+    firstmate.api.pinFails = false;
+    await firstmate.ownerWrites("just chatting");
+    await eventually(() => firstmate.api.pinned.length === 1, "pinned at the owner's next message");
+    await firstmate.ownerWrites("just chatting");
+    await settle();
+    expect(firstmate.api.pinned).toHaveLength(1);
+    expect([posted(1).length, posted(2).length]).toEqual([1, 1]);
+  });
+
+  test("a bot added to the group after the relay started pins the rules when another relay connects", async () => {
+    w = await world(["firstmate", "designer"], {}, { start: false });
+    const { firstmate, designer } = w.relays;
+    const send = firstmate.api.sendMessageId.bind(firstmate.api);
+    firstmate.api.sendMessageId = async () => {
+      throw new Error("bot is not a member of the group");
+    };
+    firstmate.start();
+    await eventually(() => firstmate.logs.some((l) => l.includes("could not pin the rules")), "a failed try");
+    firstmate.api.sendMessageId = send;
+    designer.start();
+    await eventually(() => firstmate.api.pinned.length === 1, "pinned");
+  });
+
+  test("a relay that becomes the owner relay while online pins the rules, each time the role moves", async () => {
+    w = await world(["firstmate", "designer"]);
+    const { firstmate, designer } = w.relays;
+    const owner = new RoomApi(w.server.url, w.room, w.ownerKey);
+    await owner.updateMember("designer", { ownerRelay: true });
+    await eventually(() => designer.api.pinned.length === 1, "pinned by designer");
+    await designer.ownerWrites("1. Be kind.", {
+      reply_to_message: { message_id: designer.local.readPin()!.messageId, from: { id: 1, is_bot: true }, chat: { id: GROUP, type: "supergroup" }, text: "pinned" },
+    });
+    await eventually(() => firstmate.lines.some((l) => l.startsWith("[room-rules v2]")), "v2");
+    await eventually(() => designer.api.pinned.length === 2, "v2 pinned by designer");
+    await owner.updateMember("firstmate", { ownerRelay: true });
+    await eventually(() => firstmate.api.pinned.length === 2, "pinned by firstmate again");
   });
 
   test("an agent that has not acknowledged is refused", async () => {

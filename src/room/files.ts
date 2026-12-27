@@ -118,7 +118,11 @@ export function readService(path: string): ServiceRecord | null {
 
 interface PinRecord {
   version: number;
+  /** The message that holds these rules, pinned or not. */
   messageId: number;
+  pinned: boolean;
+  /** The owner was told in the group that this version could not be pinned. */
+  told: boolean;
 }
 
 export class RoomLocalState {
@@ -140,7 +144,7 @@ export class RoomLocalState {
     } catch {
       // the first connection
     }
-    removeFile(this.file("pin"));
+    this.forgetPin();
     this.writeSeq(head);
     writePrivate(this.file("made"), `${createdAt}\n`);
   }
@@ -162,10 +166,16 @@ export class RoomLocalState {
   readPin(): PinRecord | null {
     try {
       const v = JSON.parse(readFileSync(this.file("pin"), "utf8")) as Partial<PinRecord>;
-      return typeof v.version === "number" && typeof v.messageId === "number" ? { version: v.version, messageId: v.messageId } : null;
+      return typeof v.version === "number" && typeof v.messageId === "number"
+        ? { version: v.version, messageId: v.messageId, pinned: v.pinned === true, told: v.told === true }
+        : null;
     } catch {
       return null;
     }
+  }
+
+  forgetPin(): void {
+    removeFile(this.file("pin"));
   }
 
   writePin(p: PinRecord): void {

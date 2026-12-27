@@ -98,8 +98,10 @@ interface MemberRec {
   keyHash: string;
   ownerRelay: boolean;
   digest: boolean;
-  /** True from the moment the agent is addressed until it posts. */
-  credit: boolean;
+  /** How many posts the agent may make: one for each message that addressed it, less those it made. */
+  credits: number;
+  /** When it posted in the last minute, for the rate limit. */
+  posts: number[];
   /** The last message seq sent to this member, or folded into a digest it was sent. */
   cursor: number;
   ackVersion: number;
@@ -193,8 +195,6 @@ function cleanAttachments(raw: unknown): Attachment[] | string {
 }
 
 export class RoomCore {
-  private readonly rate = new Map<string, number[]>();
-
   constructor(
     private readonly store: RoomStore,
     private readonly deps: CoreDeps,
@@ -240,7 +240,7 @@ export class RoomCore {
       online: this.deps.online(m.name),
       ownerRelay: m.ownerRelay,
       digest: m.digest,
-      canSpeak: m.credit,
+      canSpeak: m.credits > 0,
       acked: m.ackVersion === state.rulesVersion,
     }));
   }
@@ -349,10 +349,6 @@ export class RoomCore {
     return state ? this.who(state, key) : null;
   }
 
-  async exists(): Promise<boolean> {
-    return (await this.load()) !== null;
-  }
-
   // ---------------------------------------------------------------------------------- members
 
   async addMember(key: string | null, input: { name: unknown; ownerRelay?: unknown; digest?: unknown }): Promise<Out<{ name: string; key: string }>> {
@@ -373,7 +369,8 @@ export class RoomCore {
       keyHash: await sha256Hex(memberKey),
       ownerRelay,
       digest: input.digest === false ? false : true,
-      credit: false,
+      credits: 0,
+      posts: [],
       cursor: state.nextSeq - 1,
       ackVersion: 0,
       createdAt: this.deps.now(),
@@ -407,10 +404,7 @@ export class RoomCore {
     const m = state.members[name];
     if (!m) return fail(404, "not_found", `no member "${name}"`);
     if (typeof patch.digest === "boolean") m.digest = patch.digest;
-    if (typeof patch.ownerRelay === "boolean") {
-      if (patch.ownerRelay) for (const o of Object.values(state.members)) o.ownerRelay = false;
-      m.ownerRelay = patch.ownerRelay;
-    }
+    if (patch.ownerRelay === true) for (const o of Object.values(state.members)) o.ownerRelay = o === m;
     await this.save(state);
     const effects: Effect[] = [];
     this.membersFrame(state, effects);
@@ -585,10 +579,9 @@ export class RoomCore {
     const quote = typeof input.quote === "string" ? input.quote.slice(0, QUOTE_MAX_CHARS) : "";
 
     // Rate limit: a sliding minute, per member.
-    const recent = (this.rate.get(sender.name) ?? []).filter((t) => now - t < 60_000);
+    const recent = sender.posts.filter((t) => now - t < 60_000);
     if (recent.length >= state.config.ratePerMinute) {
       const wait = recent[0] + 60_000 - now;
-      this.rate.set(sender.name, recent);
       return fail(429, "rate_limited", `at most ${state.config.ratePerMinute} messages a minute; wait ${Math.ceil(wait / 1000)} s`, effects, wait);
     }
 
@@ -623,13 +616,13 @@ export class RoomCore {
           `${sender.name} tried to post while the room is paused. It was refused.`,
         );
       }
-      if (!sender.credit) {
+      if (sender.credits === 0) {
         return this.refuse(
           state,
           sender.name,
           409,
           "not_addressed",
-          "you have not been addressed since your last message. Wait until you are mentioned (@name) or the owner addresses everyone.",
+          "you have not been addressed, or you already answered every message that addressed you. Wait until you are mentioned (@name) or the owner addresses everyone.",
           "not_addressed",
           `${sender.name} tried to post without being addressed. It was refused.`,
         );
@@ -639,8 +632,7 @@ export class RoomCore {
       }
     }
 
-    recent.push(now);
-    this.rate.set(sender.name, recent);
+    sender.posts = [...recent, now];
 
     const names = Object.keys(state.members);
     const mentions = parseMentions(text, names);
@@ -653,7 +645,7 @@ export class RoomCore {
     if (asOwner) {
       resumed = this.ownerSpoke(state, effects);
     } else {
-      sender.credit = false;
+      sender.credits -= 1;
       state.agentTurns += 1;
       state.perAgent[sender.name] = (state.perAgent[sender.name] ?? 0) + 1;
       if (state.agentTurns >= state.config.loopLimit && !state.paused) {
@@ -661,7 +653,7 @@ export class RoomCore {
         pausedNow = true;
       }
     }
-    for (const n of to) state.members[n].credit = true;
+    for (const n of to) state.members[n].credits += 1;
 
     const seq = state.nextSeq++;
     const message: RoomMessage = {
@@ -685,7 +677,7 @@ export class RoomCore {
         state,
         PAUSE_NOTICE,
         `Room ${state.id.split(".")[0]} is paused: ${state.agentTurns} agent turns without a message from you. ` +
-          "Write here to continue (mention a bot, an @agent or @all, or reply to one of their messages).",
+          "To continue, write here and mention an @agent, @all or the owner relay's bot, or reply to a bot's message.",
         effects,
       );
       this.broadcast(state, { t: "system", kind: "paused", agentTurns: state.agentTurns, limit: state.config.loopLimit }, effects);

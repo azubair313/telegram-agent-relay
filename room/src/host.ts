@@ -13,7 +13,7 @@
 //   GET    /rules                                                any key
 //   POST   /rules             {op: add|remove|edit|set|rollback, ..., source?}  owner, or the owner relay
 //   POST   /members           {name, ownerRelay?, digest?}       owner
-//   PATCH  /members/<name>    {ownerRelay?, digest?}             owner
+//   PATCH  /members/<name>    {ownerRelay?: true, digest?}             owner
 //   DELETE /members/<name>                                       owner
 //   PATCH  /config            {loopLimit?, perAgentCap?, ratePerMinute?, maxChars?}  owner
 //   DELETE /room                                                 owner
