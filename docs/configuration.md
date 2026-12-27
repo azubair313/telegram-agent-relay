@@ -97,7 +97,9 @@ agent, without forwarding it to the bot by hand.
 
 Rules:
 
-- Only groups listed in `TG_GROUP_IDS` count. A mention in any other group is dropped.
+- Only groups listed in `TG_GROUP_IDS` count. A mention in any other group is dropped. The exception is
+  a [bridge room](bridge-room.md#how-a-conversation-works)'s group: there, the owner relay passes your
+  messages to the room, and these rules do not apply to them.
 - Only your own account counts, the id in `allowFrom`. A message from anyone else is dropped,
   mentions included, and so is your own message that does not mention the bot.
 - When you reply to a message and mention the bot, the replied-to message (its text, and any
@@ -114,7 +116,7 @@ Rules:
 - The agent's replies go to your private chat with the bot, never into the group. With
   `TG_GROUP_ACK=on` the bot also posts "✓ got it" in the group once your mention has reached the
   agent or its queue.
-- With `TG_GROUP_IDS` unset, nothing changes: the relay serves your private chat only.
+- With `TG_GROUP_IDS` unset and no bridge room joined, the relay serves your private chat only.
 
 **If you set up the relay before group mentions existed:** the reply rule you copied into your
 agent's `AGENTS.md` or `CLAUDE.md` does not mention `[telegram-quoted]`, and `telegram-relay update`

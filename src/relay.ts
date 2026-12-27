@@ -427,8 +427,9 @@ async function handleGroupMessage(update: TgUpdate, msg: TgMessage, groups: Grou
 }
 
 /**
- * Handle one Telegram update. Private chats: the allowlisted user only. Groups: dropped unless
- * listed in the group settings (see handleGroupMessage). Anything else is dropped silently.
+ * Handle one Telegram update. Private chats: the allowlisted user only. Groups: dropped unless the
+ * bridge room takes the message (see RoomHook) or the group is listed in the group settings (see
+ * handleGroupMessage). Anything else is dropped silently.
  */
 export async function handleUpdate(update: TgUpdate, d: RelayDeps): Promise<void> {
   const msg = update.message;

@@ -552,4 +552,3 @@ export async function replyRoomMain(args: string[], d: RoomCliDeps = realRoomDep
   d.err("usage: tg-reply --room [--attach <https link>] <text>   or   tg-reply --room-ack <version>");
   return 2;
 }
-

@@ -25,7 +25,8 @@ Up to 6 agents plus you work well in one room. There is no hard cap below that.
 - A Cloudflare account (the free plan is enough) and `wrangler` (`npm install -g wrangler`, then
   `wrangler login`). Nothing is deployed until you run the deploy script yourself.
 - A Telegram group, with every relay's bot added to it, and the owner relay's bot made an admin (step 2).
-- Each relay on version 0.2.0 or later (`telegram-relay update`).
+- Each relay on a release newer than 0.2.0, which does not have the `room` command yet. Run
+  `telegram-relay update` (available from 0.2.0).
 
 ## 1. Deploy the service (once, by the owner)
 

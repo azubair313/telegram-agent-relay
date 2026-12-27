@@ -149,7 +149,8 @@ service (systemd `--user` or launchd) if it is running. It prints the old and th
 service is installed, it says so. Running it again on the latest release changes nothing.
 If it cannot tell whether the service is running, or cannot restart it, it prints the command to run.
 It does not touch the reply rule in your `AGENTS.md` or `CLAUDE.md`: if you use group mentions, see
-[Group mentions](configuration.md#group-mentions) for the paragraph to add.
+[Group mentions](configuration.md#group-mentions) for the paragraph to add, and if you join a bridge
+room, see [Join](bridge-room.md#3-join-each-relay).
 
 A source install (a clone run with Bun) has no executable to replace, and says so: update it with
 `git pull`, then `./install.sh --now`. To install an older release, run the installer with

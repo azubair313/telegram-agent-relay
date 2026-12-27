@@ -27,7 +27,8 @@ The setup asks for the token without showing it, offers to install tmux if it is
 agent (not the pane the setup runs in), links `tg-reply` and `tgrelay` into `~/.local/bin`, pairs
 their Telegram account with a one-time code sent to the bot (only while the allowlist is empty),
 starts the service (systemd on Linux, launchd on macOS), sends a "Relay connected" test
-message, and offers to add the reply rule to the agent's `CLAUDE.md` or `AGENTS.md`. Do not run it
+message, offers to add the reply rule to the agent's `CLAUDE.md` or `AGENTS.md`, and asks for an
+optional bridge room invite code (Enter skips it; see `docs/bridge-room.md`). Do not run it
 for them: it reads the token from the keyboard.
 If they chose the launcher, ask them to start the agent in their own terminal with
 `tgrelay claude` (or `tgrelay codex`, `tgrelay gemini`, any agent command): it opens the agent in

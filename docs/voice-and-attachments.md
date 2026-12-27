@@ -93,4 +93,5 @@ The guided setup links it into `~/.local/bin`: to the `telegram-relay` executabl
 
 It sends to the chat awaiting an answer, or to the single allowlisted user when nothing is pending.
 Text is sent plain (no Markdown parsing) and split at Telegram's 4096-character limit. It exits 1 on
-failure, with the error on stderr and no token in it.
+failure, with the error on stderr and no token in it. `tg-reply --room` answers a bridge room instead;
+see [Bridge room](bridge-room.md#how-a-conversation-works).
