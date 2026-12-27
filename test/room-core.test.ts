@@ -571,6 +571,23 @@ describe("secrets, limits and warnings", () => {
     expect(h.inbox.get("firstmate")!.filter((f) => f.t === "notice")).toEqual([{ t: "notice", ...notice! }]);
   });
 
+  test("a member that becomes the owner relay while online gets the notices not posted yet, after it learns its role", async () => {
+    h.onlineSet.delete("firstmate");
+    const { notice } = await h.fail(h.say("qa", "chiming in"));
+    h.clear();
+    await h.ok(h.core.updateMember(h.ownerKey, "backend", { digest: false }));
+    expect(h.inbox.get("backend")!.map((f) => f.t)).toEqual(["members"]);
+    h.clear();
+    await h.ok(h.core.updateMember(h.ownerKey, "backend", { ownerRelay: true }));
+    expect(h.inbox.get("backend")!.map((f) => f.t)).toEqual(["members", "notice"]);
+    expect(h.inbox.get("backend")!.at(-1)).toEqual({ t: "notice", ...notice! });
+    expect(h.inbox.get("designer")!.map((f) => f.t)).toEqual(["members"]);
+    await h.ok(h.core.notice(h.keys.backend, notice!.id, "posted"));
+    h.clear();
+    await h.ok(h.core.updateMember(h.ownerKey, "designer", { ownerRelay: true }));
+    expect(h.inbox.get("designer")!.map((f) => f.t)).toEqual(["members"]);
+  });
+
   test("the group id can be changed by the owner and the owner relay only, and every relay is told", async () => {
     for (const bad of [5, "-100", undefined]) expect((await h.fail(h.core.setGroup(h.ownerKey, bad))).code).toBe("bad_request");
     expect((await h.fail(h.core.setGroup(h.keys.qa, -1002))).code).toBe("forbidden");

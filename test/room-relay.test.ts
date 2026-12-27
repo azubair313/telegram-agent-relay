@@ -314,6 +314,21 @@ describe("what the owner must be told", () => {
     await eventually(() => notices("Warning: designer wrote in the room").length === 1, "the owner told");
   });
 
+  test("a warning nobody could post reaches the group when the owner-relay role moves to a relay that is online", async () => {
+    w = await world(["firstmate", "designer", "qa"]);
+    const { firstmate, designer, qa } = w.relays;
+    firstmate.bridge.stop();
+    await eventually(() => !w.server.online(w.room).includes("firstmate"), "firstmate offline");
+    qa.api.sendMessage = async () => {
+      throw new Error("bot is not a member of the group");
+    };
+    await expect(qa.say("chiming in")).rejects.toThrow(/not been addressed/);
+    await new RoomApi(w.server.url, w.room, w.ownerKey).updateMember("designer", { ownerRelay: true });
+    await eventually(() => designer.groupPosts.some((t) => t.startsWith("Warning: qa")), "the new owner relay's post");
+    await settle();
+    expect(notices("Warning: qa")).toHaveLength(1);
+  });
+
   test("a warning reaches the group while the owner relay is offline", async () => {
     w = await world(["firstmate", "designer"]);
     w.relays.firstmate.bridge.stop();

@@ -283,6 +283,13 @@ export class RoomCore {
     return notice;
   }
 
+  /** Send the owner relay every notice that is not in the group yet. */
+  private unpostedNotices(state: RoomState, ownerRelay: string, effects: Effect[]): void {
+    for (const { id, text, postedAt } of Object.values(state.notices)) {
+      if (postedAt === undefined) effects.push({ kind: "send", to: ownerRelay, frame: { t: "notice", id, text } });
+    }
+  }
+
   /** Refuse a member's request and warn the owner of it. */
   private async refuse(state: RoomState, member: string, status: number, code: string, message: string, warnCode: string, warning: string): Promise<Fail> {
     const effects: Effect[] = [];
@@ -434,6 +441,7 @@ export class RoomCore {
     await this.save(state);
     const effects: Effect[] = [];
     this.membersFrame(state, effects);
+    if (patch.ownerRelay === true && this.deps.online(name)) this.unpostedNotices(state, name, effects);
     return { ok: true, member: this.membersInfo(state).find((x) => x.name === name)!, effects };
   }
 
@@ -809,11 +817,7 @@ export class RoomCore {
         head,
       },
     });
-    if (m.ownerRelay) {
-      for (const { id, text, postedAt } of Object.values(state.notices)) {
-        if (postedAt === undefined) effects.push({ kind: "send", to: m.name, frame: { t: "notice", id, text } });
-      }
-    }
+    if (m.ownerRelay) this.unpostedNotices(state, m.name, effects);
     this.membersFrame(state, effects);
     await this.flush(state, m, await this.history(), effects);
     await this.save(state);
