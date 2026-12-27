@@ -17,7 +17,7 @@ import { FirstmateSession, type PrimarySession } from "./session.ts";
 import { StateStore, pluginPollerAlive, processAlive } from "./state.ts";
 import { RoomApi } from "./room/client.ts";
 import { RoomBridge } from "./room/bridge.ts";
-import { readMembership, roomPaths, RoomLocalState } from "./room/files.ts";
+import { readMembership, roomPaths, RoomLocalState, writeMembership } from "./room/files.ts";
 import { BotApi, TelegramError } from "./telegram.ts";
 import { runTmux, TmuxSession } from "./tmux.ts";
 import { selectVoice } from "./voice/select.ts";
@@ -146,7 +146,8 @@ export async function main(): Promise<number> {
   // The bridge room is off unless this relay has joined one (telegram-relay room join).
   let bridge: RoomBridge | undefined;
   try {
-    const membership = readMembership(roomPaths().membership);
+    const membershipFile = roomPaths().membership;
+    const membership = readMembership(membershipFile);
     if (membership) {
       const me = await api.getMe();
       if (!me.username) throw new Error("the bot has no username");
@@ -156,6 +157,10 @@ export async function main(): Promise<number> {
         local: new RoomLocalState(cfg.stateDir, membership.room),
         deps,
         botUsername: me.username,
+        saveGroupId: (groupId) => {
+          const now = readMembership(membershipFile);
+          if (now?.key === membership.key) writeMembership(membershipFile, { ...now, groupId });
+        },
       });
       deps.room = bridge;
       log(`room: joined ${membership.room} as ${membership.name}; mirrored to group ${membership.groupId}`);

@@ -59,6 +59,8 @@ export interface TgMessage {
   external_reply?: object;
   /** Set when the message was forwarded: `from` is who forwarded it, not who wrote it. */
   forward_origin?: object;
+  /** Set on the service message that says this group became a supergroup, with its new id. */
+  migrate_to_chat_id?: number;
   /** Set on the service message that opened a forum topic. */
   forum_topic_created?: object;
   /** Messages sent as one album share this id; Telegram sends each item as its own message. */
@@ -78,7 +80,12 @@ export interface TgUpdate {
 }
 
 export class TelegramError extends Error {
-  constructor(message: string, readonly code: number | null) {
+  constructor(
+    message: string,
+    readonly code: number | null,
+    /** The group's new id, when Telegram refused because the group became a supergroup. */
+    readonly migrateTo?: number,
+  ) {
     super(message);
     this.name = "TelegramError";
   }
@@ -119,7 +126,7 @@ export class BotApi implements TelegramApi {
     } catch (err) {
       throw new TelegramError(this.scrub(`${method} request failed: ${(err as Error).message}`), null);
     }
-    let payload: { ok?: boolean; result?: T; error_code?: number; description?: string };
+    let payload: { ok?: boolean; result?: T; error_code?: number; description?: string; parameters?: { migrate_to_chat_id?: number } };
     try {
       payload = (await res.json()) as typeof payload;
     } catch {
@@ -127,7 +134,7 @@ export class BotApi implements TelegramApi {
     }
     if (!payload.ok) {
       const desc = this.scrub(payload.description ?? "unknown error");
-      throw new TelegramError(`${method} failed: ${desc}`, payload.error_code ?? res.status);
+      throw new TelegramError(`${method} failed: ${desc}`, payload.error_code ?? res.status, payload.parameters?.migrate_to_chat_id);
     }
     return payload.result as T;
   }

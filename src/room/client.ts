@@ -9,7 +9,7 @@ export class RoomError extends Error {
     readonly code: string,
     readonly status: number,
     readonly retryAfterMs?: number,
-    /** What this relay is to post in the group for the owner. */
+    /** What this relay is to post in the group for the owner, as the owner relay is offline. */
     readonly notice?: Notice,
   ) {
     super(message);
@@ -24,7 +24,7 @@ export interface SayResult {
   resumed: boolean;
   agentTurns: number;
   limit: number;
-  /** Set when this message paused the room: what to post in the group for the owner. */
+  /** Set when this message paused the room while the owner relay is offline: what to post in the group for the owner. */
   notice?: Notice;
 }
 
@@ -106,6 +106,9 @@ export class RoomApi {
   notice(id: number, status: "claim" | "posted" | "failed"): Promise<{ granted: boolean; done: boolean }> {
     return this.call("POST", "/notice", { id, status });
   }
+  unmirrored(): Promise<unknown> {
+    return this.call("POST", "/unmirrored");
+  }
   status(): Promise<StatusResult> {
     return this.call("GET", "/status");
   }
@@ -129,6 +132,9 @@ export class RoomApi {
   }
   setConfig(patch: Partial<RoomConfig>): Promise<{ config: RoomConfig }> {
     return this.call("PATCH", "/config", patch);
+  }
+  setGroup(groupId: number): Promise<{ groupId: number }> {
+    return this.call("PATCH", "/group", { groupId });
   }
   close(): Promise<unknown> {
     return this.call("DELETE", "/room");

@@ -76,7 +76,7 @@ export interface DigestItem {
   attachments: Attachment[];
 }
 
-/** Something the owner must be told in the group. The relays agree through the room on which one posts it. */
+/** Something the owner must be told in the group. The owner relay posts it and says so to the room. */
 export interface Notice {
   id: number;
   text: string;
@@ -123,7 +123,7 @@ export type ServerFrame =
   | { t: "rules"; version: number; items: string[]; by: string }
   | { t: "system"; kind: "paused" | "resumed"; agentTurns?: number; limit?: number }
   | ({ t: "notice" } & Notice)
-  | { t: "error"; code: string; message: string };
+  | { t: "group"; groupId: number };
 
 type RoomMessageWire = Omit<RoomMessage, "to"> & { to: string[] };
 

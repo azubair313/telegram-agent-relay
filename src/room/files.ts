@@ -118,6 +118,7 @@ export function readService(path: string): ServiceRecord | null {
 
 interface PinRecord {
   version: number;
+  groupId: number;
   /** The message that holds these rules, pinned or not. */
   messageId: number;
   pinned: boolean;
@@ -166,8 +167,8 @@ export class RoomLocalState {
   readPin(): PinRecord | null {
     try {
       const v = JSON.parse(readFileSync(this.file("pin"), "utf8")) as Partial<PinRecord>;
-      return typeof v.version === "number" && typeof v.messageId === "number"
-        ? { version: v.version, messageId: v.messageId, pinned: v.pinned === true, told: v.told === true }
+      return typeof v.version === "number" && typeof v.groupId === "number" && typeof v.messageId === "number"
+        ? { version: v.version, groupId: v.groupId, messageId: v.messageId, pinned: v.pinned === true, told: v.told === true }
         : null;
     } catch {
       return null;

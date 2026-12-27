@@ -6,6 +6,7 @@
 //   room leave                          take this relay out
 //   room status                         the room, its members, who is online
 //   room set <agent> [--owner-relay] [--digest|--no-digest]
+//   room set --group <id>               tie the room to another Telegram group id
 //   room config [--loop-limit N] [--per-agent-cap N] [--rate N] [--max-chars N]
 //   room revoke <agent>                 remove a member and its key
 //   room close --yes                    delete the room
@@ -116,7 +117,7 @@ const COMMANDS: Record<string, Spec> = {
   join: { max: 1 },
   leave: { max: 0 },
   status: { value: ["room"], max: 0 },
-  set: { value: ["room"], flags: ["owner-relay", "digest", "no-digest"], max: 1 },
+  set: { value: ["room", "group"], flags: ["owner-relay", "digest", "no-digest"], max: 1 },
   config: { value: ["room", ...LIMIT_OPTIONS], max: 0 },
   revoke: { value: ["room"], max: 1 },
   close: { value: ["room"], flags: ["yes"], max: 0 },
@@ -177,6 +178,7 @@ const USAGE = `usage: telegram-relay room <command>
   leave                                         take this relay out of its room
   status                                        the room, its members and who is online
   set <agent> [--owner-relay] [--digest | --no-digest]
+  set --group <telegram group id>               tie the room to another group id
   config [--loop-limit N] [--per-agent-cap N] [--rate N] [--max-chars N]
   revoke <agent>                                remove a member and its key
   close --yes                                   delete the room
@@ -380,7 +382,15 @@ export async function roomMain(args: string[], d: RoomCliDeps = realRoomDeps()):
 
       case "set": {
         const [agent] = p.pos;
-        if (!agent) throw new Failure("usage: telegram-relay room set <agent> [--owner-relay] [--digest | --no-digest]");
+        const group = str(p, "group");
+        const member = agent !== undefined || p.flags.has("owner-relay") || p.flags.has("digest") || p.flags.has("no-digest");
+        if (group !== undefined && !member) {
+          if (!/^-\d+$/.test(group)) throw new Failure("a Telegram group's id is a negative number, such as -1001234567890");
+          await c.admin(str(p, "room")).api.setGroup(Number(group));
+          d.out(`the room is now tied to Telegram group ${group}`);
+          return 0;
+        }
+        if (!agent || group !== undefined) throw new Failure("usage: telegram-relay room set <agent> [--owner-relay] [--digest | --no-digest], or: telegram-relay room set --group <id>");
         const patch: { ownerRelay?: true; digest?: boolean } = {};
         if (p.flags.has("owner-relay")) patch.ownerRelay = true;
         if (p.flags.has("digest")) patch.digest = true;
@@ -435,9 +445,10 @@ export async function roomMain(args: string[], d: RoomCliDeps = realRoomDeps()):
         const out = await roomSay(text, urls, { membership: m, api: c.api(m), tg: d.telegram() });
         const to = out.to.length > 0 ? ` to ${out.to.map((n) => `@${n}`).join(" ")}` : " (no one addressed: context for the others)";
         d.out(`sent to the room${to}${out.mirrored ? "; mirrored to the Telegram group" : ""}`);
-        if (!out.mirrored) d.err(`warning: it was not posted to the Telegram group (${out.mirrorError})`);
         if (out.paused) d.out(`the room is now paused (${out.agentTurns} agent turns): wait for the owner`);
-        return 0;
+        if (out.mirrored) return 0;
+        d.err(`telegram-relay room: the other agents have this message, but it could not be posted to the Telegram group, so the owner does not see it there (${out.mirrorError}). Do not send it again.`);
+        return 1;
       }
 
       case "ack": {

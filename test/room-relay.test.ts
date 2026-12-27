@@ -4,6 +4,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { handleUpdate } from "../src/relay.ts";
 import { createRoom, RoomApi } from "../src/room/client.ts";
+import { TelegramError } from "../src/telegram.ts";
 import { textUpdate } from "./fakes.ts";
 import { ADMIN_TOKEN } from "./fixtures/room-server.ts";
 import { eventually, GROUP, OWNER, Relay, settle, world, type World } from "./fixtures/room-relays.ts";
@@ -240,22 +241,77 @@ describe("before the relay is connected to the room", () => {
   });
 });
 
+describe("a group that becomes a supergroup", () => {
+  const NEW = -1009999;
+  const inNew = (r: Relay) => r.api.sent.filter((s) => s.chatId === NEW).map((s) => s.text);
+
+  test("the owner relay moves the room when Telegram announces it, and every relay follows", async () => {
+    w = await world(["firstmate", "designer"]);
+    const { firstmate, designer } = w.relays;
+    await designer.ownerWrites("", { text: undefined, migrate_to_chat_id: NEW }, 1);
+    expect((await firstmate.roomApi.status()).room.groupId).toBe(GROUP);
+    await firstmate.ownerWrites("", { text: undefined, migrate_to_chat_id: NEW }, 1);
+    await eventually(() => firstmate.api.pinned.at(-1)?.chatId === NEW, "the rules pinned in the new group");
+    await eventually(() => designer.membership.groupId === NEW, "designer told");
+    await firstmate.ownerWrites("@designer go", { chat: { id: NEW, type: "supergroup" } });
+    await eventually(() => designer.lines.at(-1)?.endsWith("go"), "go");
+    await designer.say("done");
+    expect(inNew(designer)).toEqual(["[designer] done"]);
+  });
+
+  test("the owner relay moves the room when a post is refused because the group moved", async () => {
+    w = await world(["firstmate", "designer"]);
+    const { firstmate, designer } = w.relays;
+    const send = firstmate.api.sendMessage.bind(firstmate.api);
+    firstmate.api.sendMessage = async (chatId, text) => {
+      if (chatId === GROUP) throw new TelegramError("sendMessage failed: Bad Request: group chat was upgraded to a supergroup chat", 400, NEW);
+      return send(chatId, text);
+    };
+    await firstmate.ownerWrites("/rules");
+    expect(inNew(firstmate).filter((t) => t.startsWith("Room rules, version 1:"))).toHaveLength(1);
+    expect((await designer.roomApi.status()).room.groupId).toBe(NEW);
+    await eventually(() => firstmate.api.pinned.at(-1)?.chatId === NEW, "the rules pinned in the new group");
+  });
+
+  test("when the room cannot be told, the new group says what to run", async () => {
+    w = await world(["firstmate"]);
+    const { firstmate } = w.relays;
+    w.server.stop();
+    await firstmate.ownerWrites("", { text: undefined, migrate_to_chat_id: NEW }, 1);
+    expect(inNew(firstmate).join()).toContain(`room set --group ${NEW}`);
+  });
+});
+
 describe("what the owner must be told", () => {
   const notices = (start: string) => everyPost().filter((t) => t.startsWith(start));
 
-  test("a warning is posted once, by the refused agent's relay or, when that cannot post, by the owner relay", async () => {
+  test("a warning is posted once, by the owner relay, also when its first try fails", async () => {
     w = await world(["firstmate", "designer", "qa"]);
     const { firstmate, designer, qa } = w.relays;
     await expect(designer.say("chiming in")).rejects.toThrow(/not been addressed/);
     await settle();
     expect(notices("Warning: designer")).toHaveLength(1);
-    qa.api.sendMessage = async () => {
-      throw new Error("bot is not a member of the group");
+    const send = firstmate.api.sendMessage.bind(firstmate.api);
+    firstmate.api.sendMessage = async () => {
+      firstmate.api.sendMessage = send;
+      throw new Error("network down");
     };
     await expect(qa.say("chiming in")).rejects.toThrow(/not been addressed/);
     await eventually(() => firstmate.groupPosts.some((t) => t.startsWith("Warning: qa")), "the owner relay's post");
     await settle();
     expect(notices("Warning: qa")).toHaveLength(1);
+  });
+
+  test("a message that could not be mirrored is reported in the group by the owner relay", async () => {
+    w = await world(["firstmate", "designer"]);
+    const { firstmate, designer } = w.relays;
+    await firstmate.ownerWrites("@designer go");
+    await eventually(() => designer.lines.at(-1)?.endsWith("go"), "go");
+    designer.api.sendMessage = async () => {
+      throw new Error("bot is not a member of the group");
+    };
+    expect(await designer.say("done")).toMatchObject({ mirrored: false, mirrorError: "bot is not a member of the group" });
+    await eventually(() => notices("Warning: designer wrote in the room").length === 1, "the owner told");
   });
 
   test("a warning reaches the group while the owner relay is offline", async () => {

@@ -7,7 +7,8 @@
 //   GET    /ws?since=N        WebSocket; Authorization: Bearer <member key>
 //   POST   /say               {text, attachments?, as?, quote?}  member
 //   POST   /ack               {version}                          member
-//   POST   /notice            {id, status: claim|posted|failed}  member
+//   POST   /notice            {id, status: claim|posted|failed}  the owner relay
+//   POST   /unmirrored                                           member
 //   GET    /status                                               any key
 //   POST   /leave                                                member
 //   GET    /rules                                                any key
@@ -16,6 +17,7 @@
 //   PATCH  /members/<name>    {ownerRelay?: true, digest?}             owner
 //   DELETE /members/<name>                                       owner
 //   PATCH  /config            {loopLimit?, perAgentCap?, ratePerMinute?, maxChars?}  owner
+//   PATCH  /group             {groupId}                        owner, or the owner relay
 //   DELETE /room                                                 owner
 
 import { RoomCore, type Effect, type Out, type RoomStore } from "./core.ts";
@@ -125,6 +127,7 @@ export class RoomHost {
     if (path === "/say" && method === "POST") return this.reply(await this.core.post(key, body));
     if (path === "/ack" && method === "POST") return this.reply(await this.core.ack(key, body.version));
     if (path === "/notice" && method === "POST") return this.reply(await this.core.notice(key, body.id, body.status));
+    if (path === "/unmirrored" && method === "POST") return this.reply(await this.core.unmirrored(key));
     if (path === "/status" && method === "GET") return this.reply(await this.core.status(key));
     if (path === "/leave" && method === "POST") {
       const who = await this.core.authenticate(key);
@@ -162,6 +165,7 @@ export class RoomHost {
     if (member && method === "PATCH") return this.reply(await this.core.updateMember(key, member[1], body));
     if (member && method === "DELETE") return this.reply(await this.core.removeMember(key, member[1]));
     if (path === "/config" && method === "PATCH") return this.reply(await this.core.setConfig(key, body as Partial<RoomConfig>));
+    if (path === "/group" && method === "PATCH") return this.reply(await this.core.setGroup(key, body.groupId));
     if (path === "/room" && method === "DELETE") return this.reply(await this.core.closeRoom(key));
     return json(404, { ok: false, error: { code: "not_found", message: "no such endpoint" } });
   }

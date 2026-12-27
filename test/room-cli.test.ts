@@ -183,6 +183,14 @@ describe("in a room", () => {
     expect(await replyRoomMain(["--room", "@firstmate", "on", "it"], d)).toBe(0);
     expect(text()).toContain("sent to the room to @firstmate; mirrored to the Telegram group");
     expect(tg!.sent).toEqual([{ chatId: Number(GROUP), text: "[designer] @firstmate on it" }]);
+
+    // without a way to post in the group the command fails, though the others have the message
+    await new RoomApi(fm.url, fm.room, fm.key).say("@designer go", { as: "owner" });
+    out = []; err = [];
+    tg = null;
+    expect(await replyRoomMain(["--room", "done"], d)).toBe(1);
+    expect(err.join()).toContain("could not be posted to the Telegram group");
+    expect(err.join()).toContain("Do not send it again");
   });
 
   test("say posts words that start with -- as they are, and takes --attach only before the text", async () => {
@@ -246,6 +254,12 @@ describe("owner commands", () => {
     expect(text()).toContain("context live");
     expect(text()).toContain("7 messages a minute");
     expect(await run(["config", "--loop-limit", "0"])).toBe(1);
+    expect(await run(["set", "--group", "5"])).toBe(1);
+    expect(await run(["set", "designer", "--group", "-1005"])).toBe(1);
+    expect(await run(["set", "--group", "-1005"])).toBe(0);
+    out = [];
+    await run(["status"]);
+    expect(text()).toContain("group: -1005");
     expect(await run(["revoke", "designer"])).toBe(0);
     out = []; err = [];
     expect(await run(["status"], "designer")).toBe(1);

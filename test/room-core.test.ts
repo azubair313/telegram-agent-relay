@@ -428,8 +428,7 @@ describe("the ground rules", () => {
     h.clear();
     const r = await h.fail(h.core.editRules(h.keys.designer, { op: "add", text: "Designer decides." }));
     expect(r.code).toBe("forbidden");
-    expect(r.notice!.text).toBe("Warning: designer tried to change the room rules. Only you can; the change was refused.");
-    expect(h.inbox.get("firstmate")!.find((f) => f.t === "notice")).toEqual({ t: "notice", ...r.notice! });
+    expect(h.inbox.get("firstmate")!.find((f) => f.t === "notice")).toMatchObject({ text: "Warning: designer tried to change the room rules. Only you can; the change was refused." });
     expect((await h.ok(h.core.getRules(h.ownerKey))).rules.version).toBe(1);
     // the owner's relay may, and its Telegram edits are marked as such
     await h.ok(h.core.editRules(h.keys.firstmate, { op: "add", text: "From Telegram." }, "telegram"));
@@ -483,8 +482,7 @@ describe("secrets, limits and warnings", () => {
     const r = await h.fail(h.say("designer", "use token ghp_" + "b".repeat(36)));
     expect(r.code).toBe("secret_withheld");
     for (const n of NAMES) expect(h.msgs(n)).toHaveLength(0);
-    expect(r.notice!.text).toStartWith("Warning: A message from designer looks like it holds a secret");
-    expect(h.inbox.get("firstmate")!.find((f) => f.t === "notice")).toEqual({ t: "notice", ...r.notice! });
+    expect(h.inbox.get("firstmate")!.find((f) => f.t === "notice")).toMatchObject({ text: expect.stringMatching(/^Warning: A message from designer looks like it holds a secret/) });
     expect(JSON.stringify([...h.store.map.values()])).not.toContain("ghp_");
     // the agent keeps its turn and can answer without the secret
     await h.ok(h.say("designer", "config is in the vault"));
@@ -526,43 +524,60 @@ describe("secrets, limits and warnings", () => {
 
   test("a non-addressed post warns the owner", async () => {
     h.clear();
-    const { notice } = await h.fail(h.say("qa", "chiming in"));
-    expect(notice!.text).toBe("Warning: qa tried to post without being addressed. It was refused.");
-    expect(h.inbox.get("firstmate")!.find((f) => f.t === "notice")).toEqual({ t: "notice", ...notice! });
-    // not posted yet: the next refusal carries the same notice again
-    expect((await h.fail(h.say("qa", "chiming in again"))).notice).toEqual(notice!);
-    await h.ok(h.core.notice(h.keys.qa, notice!.id, "claim"));
-    await h.ok(h.core.notice(h.keys.qa, notice!.id, "posted"));
+    const sent = () => (h.inbox.get("firstmate") ?? []).filter((f): f is Extract<ServerFrame, { t: "notice" }> => f.t === "notice");
+    expect((await h.fail(h.say("qa", "chiming in"))).notice).toBeUndefined();
+    const [notice] = sent();
+    expect(notice.text).toBe("Warning: qa tried to post without being addressed. It was refused.");
+    // not posted yet: the next refusal sends the same notice again
+    await h.fail(h.say("qa", "chiming in again"));
+    expect(sent()).toEqual([notice, notice]);
+    await h.ok(h.core.notice(h.keys.firstmate, notice.id, "claim"));
+    await h.ok(h.core.notice(h.keys.firstmate, notice.id, "posted"));
     h.clear();
-    expect((await h.fail(h.say("qa", "and again"))).notice).toBeUndefined(); // posted under a minute ago
-    expect(h.inbox.get("firstmate")?.some((f) => f.t === "notice") ?? false).toBe(false);
+    await h.fail(h.say("qa", "and again")); // posted under a minute ago
+    expect(sent()).toEqual([]);
     h.t += 61_000;
-    expect((await h.fail(h.say("qa", "and later"))).notice!.id).not.toBe(notice!.id);
+    await h.fail(h.say("qa", "and later"));
+    expect(sent()[0].id).not.toBe(notice.id);
   });
 
-  test("one relay at a time may post a notice, another takes over when it fails or never reports", async () => {
-    const { id } = (await h.fail(h.say("qa", "chiming in"))).notice!;
+  test("only the owner relay may claim or settle a notice", async () => {
+    await h.fail(h.say("qa", "chiming in"));
+    const id = h.inbox.get("firstmate")!.flatMap((f) => (f.t === "notice" ? [f.id] : []))[0];
     const ask = async (who: string, status: string) => {
       const { granted, done } = await h.ok(h.core.notice(h.keys[who], id, status));
       return { granted, done };
     };
-    expect(await ask("qa", "claim")).toEqual({ granted: true, done: false });
+    for (const status of ["claim", "posted", "failed"]) {
+      expect((await h.fail(h.core.notice(h.keys.qa, id, status))).code).toBe("forbidden");
+    }
+    expect(await ask("firstmate", "claim")).toEqual({ granted: true, done: false });
     expect(await ask("firstmate", "claim")).toEqual({ granted: false, done: false });
-    await ask("qa", "failed");
+    await ask("firstmate", "failed");
     expect(await ask("firstmate", "claim")).toEqual({ granted: true, done: false });
     h.t += 60_000;
-    expect(await ask("qa", "claim")).toEqual({ granted: true, done: false });
-    await ask("qa", "posted");
+    expect(await ask("firstmate", "claim")).toEqual({ granted: true, done: false });
+    await ask("firstmate", "posted");
     expect(await ask("firstmate", "claim")).toEqual({ granted: false, done: true });
     expect((await h.fail(h.core.notice(h.ownerKey, id, "claim"))).code).toBe("forbidden");
   });
 
-  test("a notice raised while the owner relay is offline reaches it when it connects", async () => {
+  test("a notice raised while the owner relay is offline is given to the refused relay, once a minute, and reaches the owner relay when it connects", async () => {
     h.onlineSet.delete("firstmate");
     const { notice } = await h.fail(h.say("qa", "chiming in"));
+    expect((await h.fail(h.say("qa", "chiming in again"))).notice).toBeUndefined();
     h.clear();
     await h.connect("firstmate");
     expect(h.inbox.get("firstmate")!.filter((f) => f.t === "notice")).toEqual([{ t: "notice", ...notice! }]);
+  });
+
+  test("the group id can be changed by the owner and the owner relay only, and every relay is told", async () => {
+    for (const bad of [5, "-100", undefined]) expect((await h.fail(h.core.setGroup(h.ownerKey, bad))).code).toBe("bad_request");
+    expect((await h.fail(h.core.setGroup(h.keys.qa, -1002))).code).toBe("forbidden");
+    await h.ok(h.core.setGroup(h.keys.firstmate, -1002));
+    expect(h.inbox.get("qa")!.at(-1)).toEqual({ t: "group", groupId: -1002 });
+    await h.ok(h.core.setGroup(h.ownerKey, -1003));
+    expect((await h.ok(h.core.status(h.ownerKey))).room.groupId).toBe(-1003);
   });
 
   test("attachments must be https links, never a Telegram file link, at most five", async () => {

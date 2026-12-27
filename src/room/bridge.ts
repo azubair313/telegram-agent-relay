@@ -14,7 +14,6 @@ import { QUOTE_MAX_CHARS, formatRules, parseMentions, parseRulesText, type Membe
 import { RoomConnection, RoomError, type RoomApi } from "./client.ts";
 import { formatMessage, formatRulesLine } from "./format.ts";
 import type { Membership, RoomLocalState } from "./files.ts";
-import { postNotice } from "./say.ts";
 
 export type BridgeDeps = Pick<RelayDeps, "api" | "session" | "allowlist" | "log" | "now" | "sleep" | "composerWaitMs" | "composerPollMs">;
 
@@ -24,6 +23,8 @@ export interface BridgeOptions {
   local: RoomLocalState;
   deps: BridgeDeps;
   botUsername: string;
+  /** Keep the group's new id for the next start, and for `tg-reply --room`. */
+  saveGroupId: (groupId: number) => void;
   /** How long to wait before trying again when the agent cannot take a line. */
   retryMs?: number;
   /** How many times an agent that is there and idle may refuse a line before the line is given up. */
@@ -31,7 +32,7 @@ export interface BridgeOptions {
   connection?: Partial<ConstructorParameters<typeof RoomConnection>[0]>;
 }
 
-/** The relay whose request caused a notice posts it at once; the owner relay tries after this wait, and again. */
+/** How long the owner relay waits before it tries again to post a notice, and how often it tries. */
 const NOTICE_WAIT_MS = 3_000;
 const NOTICE_TRIES = 30;
 
@@ -45,7 +46,7 @@ export function rulesFromReply(text: string): string[] {
 }
 
 export class RoomBridge implements RoomHook {
-  groupId: number | null;
+  private groupId: number;
   private me: { name: string; ownerRelay: boolean } = { name: "", ownerRelay: false };
   private members: MemberInfo[] = [];
   /** The current rules; null until the room's hello, which also gives the role and the members. */
@@ -99,7 +100,7 @@ export class RoomBridge implements RoomHook {
   async onFrame(f: ServerFrame): Promise<void> {
     switch (f.t) {
       case "hello":
-        this.groupId = f.room.groupId;
+        this.setGroupId(f.room.groupId);
         this.me = { name: f.you.name, ownerRelay: f.you.ownerRelay };
         this.members = f.members;
         this.rules = f.rules;
@@ -123,8 +124,9 @@ export class RoomBridge implements RoomHook {
       case "system":
         this.d.log(`room: ${f.kind}${f.agentTurns ? ` after ${f.agentTurns} agent turns` : ""}`);
         return;
-      case "error":
-        this.d.log(`room: the room said: ${f.code}`);
+      case "group":
+        this.setGroupId(f.groupId);
+        await this.pinRules();
         return;
       case "msg": {
         const seq = f.seq;
@@ -154,7 +156,7 @@ export class RoomBridge implements RoomHook {
         if (this.stopped) return;
         if (!typed) {
           this.d.log(`room: could not give ${what} to the agent; dropped`);
-          if (this.groupId !== null) await this.post(this.groupId, `Warning: ${this.me.name}'s relay could not give ${what} to its agent, and dropped it.`);
+          await this.postGroup(`Warning: ${this.me.name}'s relay could not give ${what} to its agent, and dropped it.`);
         }
         done(typed);
       })
@@ -185,60 +187,121 @@ export class RoomBridge implements RoomHook {
     return false;
   }
 
-  /** On the owner relay: see that a notice for the owner is posted in the group, by this relay if no other does. */
+  /** On the owner relay: see that a notice for the owner is posted in the group, once. */
   private async tellOwner(n: Notice): Promise<void> {
     for (let i = 0; i < NOTICE_TRIES; i++) {
-      await this.d.sleep(NOTICE_WAIT_MS);
-      if (this.stopped || this.groupId === null) return;
+      if (this.stopped || !this.me.ownerRelay) return;
       try {
-        if (await postNotice(n, this.groupId, { api: this.o.roomApi, tg: this.d.api })) return;
+        const claim = await this.o.roomApi.notice(n.id, "claim");
+        if (claim.done) return;
+        if (claim.granted) {
+          try {
+            await this.toGroup((groupId) => this.d.api.sendMessage(groupId, n.text));
+          } catch (err) {
+            await this.o.roomApi.notice(n.id, "failed");
+            throw err;
+          }
+          await this.o.roomApi.notice(n.id, "posted");
+          return;
+        }
       } catch (err) {
         this.d.log(`room: could not post a notice to the group: ${(err as Error).message}`);
       }
+      await this.d.sleep(NOTICE_WAIT_MS);
     }
   }
 
   // ------------------------------------------------------------------------------- Telegram group
 
-  private async post(chatId: number | string, text: string): Promise<void> {
+  private setGroupId(groupId: number): void {
+    if (this.groupId === groupId) return;
+    this.groupId = groupId;
+    this.o.saveGroupId(groupId);
+    this.d.log(`room: the group's id is now ${groupId}`);
+  }
+
+  /** Telegram said the group has a new id: tell the room, which tells every relay. */
+  private async moveGroup(groupId: number): Promise<void> {
+    await this.o.roomApi.setGroup(groupId);
+    this.setGroupId(groupId);
+  }
+
+  /** Do something in the room's group. On the owner relay, follow the group when Telegram says it moved. */
+  private async toGroup<T>(send: (groupId: number) => Promise<T>): Promise<T> {
     try {
-      for (const piece of splitMessage(text)) await this.d.api.sendMessage(chatId, piece);
+      return await send(this.groupId);
+    } catch (err) {
+      if (!this.me.ownerRelay || !(err instanceof TelegramError) || err.migrateTo === undefined) throw err;
+      await this.moveGroup(err.migrateTo);
+      return await send(this.groupId);
+    }
+  }
+
+  private async post(text: string, send: (piece: string) => Promise<void>): Promise<void> {
+    try {
+      for (const piece of splitMessage(text)) await send(piece);
     } catch (err) {
       this.d.log(`room: could not post to Telegram: ${(err as Error).message}`);
     }
+  }
+
+  private postGroup(text: string): Promise<void> {
+    return this.post(text, (piece) => this.toGroup((groupId) => this.d.api.sendMessage(groupId, piece)));
+  }
+
+  private postOwner(ownerId: number, text: string): Promise<void> {
+    return this.post(text, (piece) => this.d.api.sendMessage(ownerId, piece));
   }
 
   /** On the owner relay: post the current rules to the group and pin them, unless they are pinned already. */
   private pinRules(): Promise<void> {
     this.pinning = this.pinning
       .then(async () => {
-        if (this.rules === null || this.groupId === null || this.stopped) return;
+        if (this.rules === null || this.stopped) return;
         if (!this.me.ownerRelay) return this.o.local.forgetPin();
-        const { version, items } = this.rules;
-        let pin = this.o.local.readPin();
-        if (pin?.version !== version) {
-          const messageId = await this.d.api.sendMessageId(this.groupId, `${PIN_HEADER(version)}\n${formatRules(items)}`);
-          pin = { version, messageId, pinned: false, told: false };
-          this.o.local.writePin(pin);
-        }
-        if (pin.pinned) return;
-        try {
-          await this.d.api.pinMessage(this.groupId, pin.messageId);
-          this.o.local.writePin({ ...pin, pinned: true });
-        } catch (err) {
-          const refused = err instanceof TelegramError && (err.code === 400 || err.code === 403);
-          if (refused && !pin.told) {
-            await this.d.api.sendMessage(
-              this.groupId,
-              `Warning: I could not pin the room rules, version ${version} (${err.message}). Make this bot an admin with the right to pin messages; it tries again when you next write here.`,
-            );
-            this.o.local.writePin({ ...pin, told: true });
-          }
-          throw err;
-        }
+        const rules = this.rules;
+        await this.toGroup((groupId) => this.pinIn(groupId, rules));
       })
       .catch((err) => this.d.log(`room: could not pin the rules in the group: ${(err as Error).message}`));
     return this.pinning;
+  }
+
+  private async pinIn(groupId: number, { version, items }: RulesDoc): Promise<void> {
+    let pin = this.o.local.readPin();
+    if (pin?.version !== version || pin.groupId !== groupId) {
+      const messageId = await this.d.api.sendMessageId(groupId, `${PIN_HEADER(version)}\n${formatRules(items)}`);
+      pin = { version, groupId, messageId, pinned: false, told: false };
+      this.o.local.writePin(pin);
+    }
+    if (pin.pinned) return;
+    try {
+      await this.d.api.pinMessage(groupId, pin.messageId);
+      this.o.local.writePin({ ...pin, pinned: true });
+    } catch (err) {
+      const refused = err instanceof TelegramError && err.migrateTo === undefined && (err.code === 400 || err.code === 403);
+      if (refused && !pin.told) {
+        await this.d.api.sendMessage(
+          groupId,
+          `Warning: I could not pin the room rules, version ${version} (${err.message}). Make this bot an admin with the right to pin messages; it tries again when you next write here.`,
+        );
+        this.o.local.writePin({ ...pin, told: true });
+      }
+      throw err;
+    }
+  }
+
+  /** The group became a supergroup. When the room cannot be told, say in the new group what to do. */
+  private async followGroup(groupId: number): Promise<void> {
+    try {
+      await this.moveGroup(groupId);
+    } catch (err) {
+      const why = (err as Error).message;
+      this.d.log(`room: could not move the room to group ${groupId}: ${why}`);
+      if (err instanceof RoomError && err.code === "forbidden") return;
+      await this.post(`Warning: this group has a new id, and the room could not be told (${why}). Run: telegram-relay room set --group ${groupId}`, (piece) =>
+        this.d.api.sendMessage(groupId, piece),
+      );
+    }
   }
 
   /**
@@ -247,7 +310,12 @@ export class RoomBridge implements RoomHook {
    * ordinary group rules.
    */
   async handleGroupMessage(update: TgUpdate, msg: TgMessage): Promise<boolean> {
-    if (this.groupId === null || msg.chat.id !== this.groupId) return false;
+    if (msg.chat.id !== this.groupId) return false;
+    if (msg.migrate_to_chat_id !== undefined) {
+      if (this.rules !== null && !this.me.ownerRelay) return false;
+      await this.followGroup(msg.migrate_to_chat_id);
+      return true;
+    }
     const senderId = msg.from?.id;
     if (senderId === undefined || msg.from?.is_bot || !isAllowed(senderId, this.d.allowlist()) || msg.forward_origin) return false;
 
@@ -268,7 +336,7 @@ export class RoomBridge implements RoomHook {
         }
       } catch (err) {
         this.d.log(`room: owner message not delivered: ${(err as Error).message}`);
-        await this.post(senderId, `The room could not be reached, so your group message was not delivered to it: ${(err as Error).message}`);
+        await this.postOwner(senderId, `The room could not be reached, so your group message was not delivered to it: ${(err as Error).message}`);
         return false;
       }
     }
@@ -281,10 +349,10 @@ export class RoomBridge implements RoomHook {
     }
 
     const pin = this.o.local.readPin();
-    if (pin && msg.reply_to_message?.message_id === pin.messageId && trimmed) {
+    if (pin?.groupId === this.groupId && msg.reply_to_message?.message_id === pin.messageId && trimmed) {
       const items = rulesFromReply(trimmed);
       if (items.length === 0) {
-        await this.post(this.groupId, "I did not find a numbered list in your reply, so the rules are unchanged. Use lines like \"1. text\".");
+        await this.postGroup("I did not find a numbered list in your reply, so the rules are unchanged. Use lines like \"1. text\".");
       } else {
         await this.editRules({ op: "set", items });
       }
@@ -293,34 +361,33 @@ export class RoomBridge implements RoomHook {
 
     const names = this.members.map((m) => m.name);
     const named = parseMentions(own.text, names);
-    const toAll = /(^|[^A-Za-z0-9_@.\-])@all(?![A-Za-z0-9_-])/i.test(own.text);
-    if (!mentionsBot(own.text, own.entities, this.o.botUsername) && !toAll && named.names.length === 0 && !repliesToBot) return false;
+    if (!mentionsBot(own.text, own.entities, this.o.botUsername) && !named.all && named.names.length === 0 && !repliesToBot) return false;
 
     this.d.log(`update ${update.update_id}: owner message for the room`);
     const text = withoutBotMentions(own.text, own.entities, this.o.botUsername);
     const replied = repliesToBot ? collapseNewlines((msg.reply_to_message?.text ?? msg.reply_to_message?.caption ?? "").trim()) : "";
     const quote = replied.length > QUOTE_MAX_CHARS ? `${replied.slice(0, QUOTE_MAX_CHARS - 1)}…` : replied;
     const skipped = msg.voice || msg.sticker || msg.video_note || attachmentsOf(msg).length > 0;
-    if (skipped) await this.post(senderId, "Files and voice notes in the group are not passed to the room, only text.");
+    if (skipped) await this.postOwner(senderId, "Files and voice notes in the group are not passed to the room, only text.");
     if (!text) {
-      await this.post(senderId, "Nothing from your group message was sent to the room: it had no text.");
+      await this.postOwner(senderId, "Nothing from your group message was sent to the room: it had no text.");
       return true;
     }
     try {
       const r = await this.o.roomApi.say(text, { as: "owner", ...(quote ? { quote } : {}) });
-      if (r.resumed) await this.post(this.groupId, "Room resumed.");
+      if (r.resumed) await this.postGroup("Room resumed.");
     } catch (err) {
       const why = (err as Error).message;
       this.d.log(`room: owner message not delivered: ${why}`);
       const withheld = err instanceof RoomError && err.code === "secret_withheld";
-      await this.post(withheld ? this.groupId : senderId, `Your message was not delivered to the room: ${why}`);
+      const text = `Your message was not delivered to the room: ${why}`;
+      await (withheld ? this.postGroup(text) : this.postOwner(senderId, text));
     }
     return true;
   }
 
   /** `/rules`, `/rules add <text>`, `/rules remove <n>`, `/rules edit <n> <text>`, `/rules history`, `/rules rollback <v>`. */
   private async rulesCommand(args: string): Promise<void> {
-    const group = this.groupId!;
     const [verb = "", ...restWords] = args.split(/\s+/);
     const rest = args.slice(verb.length).trim();
     const n = Number.parseInt(restWords[0] ?? "", 10);
@@ -328,18 +395,18 @@ export class RoomBridge implements RoomHook {
       switch (verb.toLowerCase()) {
         case "": {
           const r = await this.o.roomApi.rules();
-          await this.post(group, `Room rules, version ${r.rules.version}:\n${formatRules(r.rules.items)}`);
+          await this.postGroup(`Room rules, version ${r.rules.version}:\n${formatRules(r.rules.items)}`);
           return;
         }
         case "add":
-          if (!rest) return void (await this.post(group, "Usage: /rules add <text>"));
+          if (!rest) return void (await this.postGroup("Usage: /rules add <text>"));
           return await this.editRules({ op: "add", text: rest });
         case "remove":
-          if (!Number.isInteger(n)) return void (await this.post(group, "Usage: /rules remove <number>"));
+          if (!Number.isInteger(n)) return void (await this.postGroup("Usage: /rules remove <number>"));
           return await this.editRules({ op: "remove", n });
         case "edit": {
           const text = rest.replace(/^\d+\s*/, "");
-          if (!Number.isInteger(n) || !text) return void (await this.post(group, "Usage: /rules edit <number> <new text>"));
+          if (!Number.isInteger(n) || !text) return void (await this.postGroup("Usage: /rules edit <number> <new text>"));
           return await this.editRules({ op: "edit", n, text });
         }
         case "history": {
@@ -349,29 +416,28 @@ export class RoomBridge implements RoomHook {
             const how = h.rollbackOf ? `rolled back to ${h.rollbackOf}` : `${h.count} rules, starts "${h.first}"`;
             return `v${h.version}${h.version === r.rules.version ? " (current)" : ""}, ${when} UTC, ${h.by}: ${how}`;
           });
-          await this.post(group, `Rules versions (roll back with /rules rollback <number>):\n${lines.join("\n")}`);
+          await this.postGroup(`Rules versions (roll back with /rules rollback <number>):\n${lines.join("\n")}`);
           return;
         }
         case "rollback":
-          if (!Number.isInteger(n)) return void (await this.post(group, "Usage: /rules rollback <version number>; see /rules history"));
+          if (!Number.isInteger(n)) return void (await this.postGroup("Usage: /rules rollback <version number>; see /rules history"));
           return await this.editRules({ op: "rollback", version: n });
         default:
-          await this.post(group, "Usage: /rules, /rules add <text>, /rules remove <n>, /rules edit <n> <text>, /rules history, /rules rollback <version>, or reply to the pinned rules with a full new version.");
+          await this.postGroup("Usage: /rules, /rules add <text>, /rules remove <n>, /rules edit <n> <text>, /rules history, /rules rollback <version>, or reply to the pinned rules with a full new version.");
       }
     } catch (err) {
-      await this.post(group, `Rules command failed: ${(err as Error).message}`);
+      await this.postGroup(`Rules command failed: ${(err as Error).message}`);
     }
   }
 
   private async editRules(op: Parameters<RoomApi["editRules"]>[0]): Promise<void> {
-    const group = this.groupId!;
     try {
       const before = (await this.o.roomApi.rules()).rules.version;
       const r = await this.o.roomApi.editRules(op, "telegram");
       // A change reaches every agent, and is pinned, by the room's rules frame.
-      await this.post(group, r.version === before ? "No change: the rules are as they were." : `Rules updated to version ${r.version}. Every agent must acknowledge it before posting again.`);
+      await this.postGroup(r.version === before ? "No change: the rules are as they were." : `Rules updated to version ${r.version}. Every agent must acknowledge it before posting again.`);
     } catch (err) {
-      await this.post(group, `Rules not changed: ${(err as Error).message}`);
+      await this.postGroup(`Rules not changed: ${(err as Error).message}`);
     }
   }
 }

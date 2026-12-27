@@ -76,6 +76,9 @@ export class Relay {
       local: this.local,
       deps: this.deps,
       botUsername,
+      saveGroupId: (groupId) => {
+        this.membership.groupId = groupId;
+      },
       retryMs: 0,
       attempts: 2,
       connection: { backoffMs: { first: 30, max: 100 }, pingMs: 200, deadMs: 1000 },

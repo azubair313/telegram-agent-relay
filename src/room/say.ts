@@ -20,32 +20,15 @@ export function mirrorText(name: string, text: string, attachments: Attachment[]
   return `[${name}] ${text}${links}`;
 }
 
-/**
- * Post a notice for the owner in the room's group, unless another relay has or is about to. True once
- * it is posted, false while another relay is posting it. Throws when this relay could not post it.
- */
-export async function postNotice(n: Notice, groupId: number, d: { api: RoomApi; tg: TelegramApi }): Promise<boolean> {
-  const claim = await d.api.notice(n.id, "claim");
-  if (!claim.granted) return claim.done;
-  try {
-    await d.tg.sendMessage(groupId, n.text);
-  } catch (err) {
-    await d.api.notice(n.id, "failed");
-    throw err;
-  }
-  await d.api.notice(n.id, "posted");
-  return true;
-}
-
 export interface SayDeps {
   membership: Membership;
   api: RoomApi;
   tg: TelegramApi | null;
 }
 
-/** Post what a request to the room gave this relay to tell the owner. When it cannot, the owner relay does. */
+/** Post what a request to the room gave this relay to tell the owner, which it does while the owner relay is offline. */
 async function tellOwner(notice: Notice | undefined, d: SayDeps): Promise<void> {
-  if (notice && d.tg) await postNotice(notice, d.membership.groupId, { api: d.api, tg: d.tg }).catch(() => undefined);
+  if (notice && d.tg) await d.tg.sendMessage(d.membership.groupId, notice.text).catch(() => undefined);
 }
 
 /** Run a request to the room. When the room refuses it with a warning for the owner, post that in the group. */
@@ -58,22 +41,20 @@ export async function warningOwner<T>(d: SayDeps, request: () => Promise<T>): Pr
   }
 }
 
-/** Post one message to the room, then mirror it. Throws RoomError when the room refuses it. */
+/** Post one message to the room, then mirror it, or have the owner told that it is not in the group. Throws RoomError when the room refuses it. */
 export async function roomSay(text: string, attachmentUrls: string[], d: SayDeps): Promise<SayOutcome> {
   const attachments: Attachment[] = attachmentUrls.map((url) => ({ url }));
   const res = await warningOwner(d, () => d.api.say(text, { attachments }));
   const out: SayOutcome = { ...res, mirrored: false };
-  if (!d.tg) {
-    out.mirrorError = "no Telegram bot token is set up on this machine";
-    return out;
-  }
   try {
+    if (!d.tg) throw new Error("no Telegram bot token is set up on this machine");
     for (const piece of splitMessage(mirrorText(d.membership.name, text.trim(), attachments))) {
       await d.tg.sendMessage(d.membership.groupId, piece);
     }
     out.mirrored = true;
   } catch (err) {
     out.mirrorError = (err as Error).message;
+    await d.api.unmirrored().catch(() => undefined);
   }
   await tellOwner(res.notice, d);
   return out;
@@ -84,5 +65,3 @@ export async function roomAck(version: number, d: { api: RoomApi }): Promise<num
   await d.api.ack(version);
   return version;
 }
-
-export { RoomError };

@@ -105,12 +105,13 @@ interface MemberRec {
   /** The last message seq sent to this member, or folded into a digest it was sent. */
   cursor: number;
   ackVersion: number;
-  createdAt: number;
 }
 
 interface NoticeRec extends Notice {
-  /** A relay is posting it until this time. */
+  /** The owner relay is posting it until this time. */
   claimedUntil: number;
+  /** When it was last handed to a relay to post because the owner relay was offline. */
+  handedAt?: number;
   postedAt?: number;
 }
 
@@ -140,7 +141,7 @@ interface RulesRec {
 }
 
 const WARN_EVERY_MS = 60_000;
-/** How long a relay that said it will post a notice has to do it. */
+/** How long the owner relay has to post a notice it claimed. */
 const NOTICE_CLAIM_MS = 60_000;
 const PAUSE_NOTICE = "room:pause";
 
@@ -164,6 +165,12 @@ export function newKey(prefix: string): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   const b64 = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   return prefix + b64;
+}
+
+const BAD_GROUP_ID = "groupId must be a Telegram group id (a negative whole number)";
+
+function isGroupId(v: unknown): v is number {
+  return Number.isSafeInteger(v) && (v as number) < 0;
 }
 
 function fail(status: number, code: string, message: string, effects: Effect[] = [], retryAfterMs?: number): Fail {
@@ -256,8 +263,9 @@ export class RoomCore {
   }
 
   /**
-   * Something to tell the owner in the group. It goes to the owner relay when that is online, and is
-   * returned for the relay whose request caused it. Undefined when the same was posted under a minute ago.
+   * Something to tell the owner in the group. It goes to the owner relay, now or when that connects.
+   * While the owner relay is offline it is also returned, at most once a minute, for the relay whose
+   * request caused it to post. Only the owner relay can settle it (see notice).
    */
   private raise(state: RoomState, key: string, text: string, effects: Effect[]): Notice | undefined {
     const now = this.deps.now();
@@ -265,9 +273,13 @@ export class RoomCore {
     if (last?.postedAt !== undefined && now - last.postedAt < WARN_EVERY_MS) return undefined;
     const rec = last && last.postedAt === undefined ? last : (state.notices[key] = { id: state.nextNotice++, text, claimedUntil: 0 });
     const notice: Notice = { id: rec.id, text: rec.text };
-    for (const m of Object.values(state.members)) {
-      if (m.ownerRelay && this.deps.online(m.name)) effects.push({ kind: "send", to: m.name, frame: { t: "notice", ...notice } });
+    const relay = Object.values(state.members).find((m) => m.ownerRelay);
+    if (relay && this.deps.online(relay.name)) {
+      effects.push({ kind: "send", to: relay.name, frame: { t: "notice", ...notice } });
+      return undefined;
     }
+    if (rec.handedAt !== undefined && now - rec.handedAt < WARN_EVERY_MS) return undefined;
+    rec.handedAt = now;
     return notice;
   }
 
@@ -280,14 +292,14 @@ export class RoomCore {
   }
 
   /**
-   * A relay asks to post a notice ("claim"), then says how that went ("posted" or "failed"). One relay
-   * at a time is granted it, so the group sees each notice once.
+   * The owner relay asks to post a notice ("claim"), then says how that went ("posted" or "failed").
+   * No other member may, or it could hide a warning about itself.
    */
   async notice(key: string | null, id: unknown, status: unknown): Promise<Out<{ granted: boolean; done: boolean }>> {
     const state = await this.load();
     if (!state) return fail(404, "not_found", "no such room");
     const who = await this.who(state, key);
-    if (who?.kind !== "member") return fail(who ? 403 : 401, who ? "forbidden" : "unauthorized", "a member's key is needed");
+    if (who?.kind !== "member" || !state.members[who.name].ownerRelay) return fail(who ? 403 : 401, who ? "forbidden" : "unauthorized", "only the owner's relay can settle a notice");
     if (status !== "claim" && status !== "posted" && status !== "failed") return fail(400, "bad_request", "status must be claim, posted or failed");
     const rec = Object.values(state.notices).find((n) => n.id === id);
     if (!rec || rec.postedAt !== undefined) return { ok: true, granted: false, done: true, effects: [] };
@@ -299,14 +311,29 @@ export class RoomCore {
     return { ok: true, granted: status === "claim", done: status === "posted", effects: [] };
   }
 
+  /** A member's relay could not post its agent's message in the group: tell the owner. */
+  async unmirrored(key: string | null): Promise<Out<object>> {
+    const state = await this.load();
+    if (!state) return fail(404, "not_found", "no such room");
+    const who = await this.who(state, key);
+    if (who?.kind !== "member") return fail(who ? 403 : 401, who ? "forbidden" : "unauthorized", "a member's key is needed");
+    const effects: Effect[] = [];
+    this.raise(
+      state,
+      `${who.name}:unmirrored`,
+      `Warning: ${who.name} wrote in the room, but its relay could not post the message here. Check that its bot is in this group and may write.`,
+      effects,
+    );
+    await this.save(state);
+    return { ok: true, effects };
+  }
+
   // ---------------------------------------------------------------------------------- setup
 
   /** Create the room. Fails when it already exists. The owner key is returned once and never stored. */
   async init(input: { id: string; groupId: number; config?: Partial<RoomConfig> }): Promise<Out<{ ownerKey: string }>> {
     if (await this.load()) return fail(409, "exists", "that room already exists");
-    if (!Number.isSafeInteger(input.groupId) || input.groupId >= 0) {
-      return fail(400, "bad_request", "groupId must be a Telegram group id (a negative whole number)");
-    }
+    if (!isGroupId(input.groupId)) return fail(400, "bad_request", BAD_GROUP_ID);
     const config = this.mergeConfig(DEFAULT_CONFIG, input.config ?? {});
     if (typeof config === "string") return fail(400, "bad_request", config);
     const ownerKey = newKey(KEY_PREFIX.owner);
@@ -373,7 +400,6 @@ export class RoomCore {
       posts: [],
       cursor: state.nextSeq - 1,
       ackVersion: 0,
-      createdAt: this.deps.now(),
     };
     await this.save(state);
     this.membersFrame(state, effects);
@@ -421,6 +447,23 @@ export class RoomCore {
     state.config = merged;
     await this.save(state);
     return { ok: true, config: merged, effects: [] };
+  }
+
+  /** Tie the room to another group id: Telegram gives a group a new one when it becomes a supergroup. */
+  async setGroup(key: string | null, groupId: unknown): Promise<Out<{ groupId: number }>> {
+    const state = await this.load();
+    if (!state) return fail(404, "not_found", "no such room");
+    const who = await this.who(state, key);
+    const may = who?.kind === "owner" || (who?.kind === "member" && state.members[who.name].ownerRelay);
+    if (!may) return fail(who ? 403 : 401, who ? "forbidden" : "unauthorized", "only the room's owner, or the owner's relay, can change the group");
+    if (!isGroupId(groupId)) return fail(400, "bad_request", BAD_GROUP_ID);
+    const effects: Effect[] = [];
+    if (state.groupId !== groupId) {
+      state.groupId = groupId;
+      await this.save(state);
+      this.broadcast(state, { t: "group", groupId }, effects);
+    }
+    return { ok: true, groupId, effects };
   }
 
   async closeRoom(key: string | null): Promise<Out<object>> {
