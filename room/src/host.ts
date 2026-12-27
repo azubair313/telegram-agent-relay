@@ -44,7 +44,7 @@ function bearer(req: Request): string | null {
 
 export class RoomHost {
   readonly core: RoomCore;
-  /** One request at a time, so the in-memory counters and the stored state never interleave. */
+  /** One piece of work on the room's state at a time, so the in-memory counters and the stored state never interleave. */
   private tail: Promise<unknown> = Promise.resolve();
 
   constructor(
@@ -84,11 +84,35 @@ export class RoomHost {
     return json(out.status, { ok: false, error: { code: out.code, message: out.message, ...(out.retryAfterMs ? { retryAfterMs: out.retryAfterMs } : {}), ...(out.notice ? { notice: out.notice } : {}) } }, headers);
   }
 
-  fetch(req: Request): Promise<Response | undefined> {
-    return this.serial(() => this.route(req));
+  async fetch(req: Request): Promise<Response | undefined> {
+    let body: Record<string, unknown> = {};
+    if (req.method === "POST" || req.method === "PATCH") {
+      const known = await this.serial(() => this.core.status(bearer(req)));
+      if (!known.ok) return this.reply(known);
+      const read = await this.readBody(req);
+      if (read instanceof Response) return read;
+      body = read;
+    }
+    return this.serial(() => this.route(req, body));
   }
 
-  private async route(req: Request): Promise<Response | undefined> {
+  /** The request's JSON object, or the refusal. Never call it inside serial(): a client can take for ever to send it. */
+  private async readBody(req: Request): Promise<Record<string, unknown> | Response> {
+    const declared = Number(req.headers.get("content-length") ?? 0);
+    if (declared > MAX_REQUEST_BYTES) return json(413, { ok: false, error: { code: "too_large", message: "request too large" } });
+    const raw = await req.text();
+    if (raw.length > MAX_REQUEST_BYTES) return json(413, { ok: false, error: { code: "too_large", message: "request too large" } });
+    if (raw.trim() === "") return {};
+    try {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("not an object");
+      return parsed as Record<string, unknown>;
+    } catch {
+      return json(400, { ok: false, error: { code: "bad_request", message: "the body must be a JSON object" } });
+    }
+  }
+
+  private async route(req: Request, body: Record<string, unknown>): Promise<Response | undefined> {
     const url = new URL(req.url);
     const path = url.pathname.replace(/^\/r\/[^/]+/, "").replace(/\/+$/, "") || "/";
     const key = bearer(req);
@@ -105,23 +129,6 @@ export class RoomHost {
       this.apply(out.effects);
       if (!out.ok) this.hub.close(who.name, 4003, out.message);
       return resp;
-    }
-
-    let body: Record<string, unknown> = {};
-    if (method === "POST" || method === "PATCH") {
-      const declared = Number(req.headers.get("content-length") ?? 0);
-      if (declared > MAX_REQUEST_BYTES) return json(413, { ok: false, error: { code: "too_large", message: "request too large" } });
-      const raw = await req.text();
-      if (raw.length > MAX_REQUEST_BYTES) return json(413, { ok: false, error: { code: "too_large", message: "request too large" } });
-      if (raw.trim() !== "") {
-        try {
-          const parsed = JSON.parse(raw);
-          if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("not an object");
-          body = parsed as Record<string, unknown>;
-        } catch {
-          return json(400, { ok: false, error: { code: "bad_request", message: "the body must be a JSON object" } });
-        }
-      }
     }
 
     if (path === "/say" && method === "POST") return this.reply(await this.core.post(key, body));

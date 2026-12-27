@@ -1,8 +1,10 @@
 // The Worker entry (room/src/index.ts) with a stand-in for the Durable Object runtime: only the
-// admin token makes a room, whatever path a client asks for.
+// admin token makes a room, whatever path a client asks for. And the room's HTTP side: a client that
+// never finishes its request holds up no one else.
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { MemoryStore } from "../room/src/core.ts";
+import { RoomHost, type SocketHub } from "../room/src/host.ts";
 import { ADMIN_TOKEN, ID_SECRET } from "./fixtures/room-server.ts";
 
 const g = globalThis as Record<string, unknown>;
@@ -46,4 +48,33 @@ test("a client that knows a room's id cannot create it", async () => {
     expect([path, r.status]).toEqual([path, 404]);
   }
   expect((await create()).status).toBe(200);
+});
+
+test("a request whose body never ends does not hold up the room, and a bad key is refused without waiting for it", async () => {
+  const hub: SocketHub = { upgrade: () => undefined, send: () => {}, close: () => {}, closeAll: () => {}, online: () => false, setAlarm: () => {} };
+  const host = new RoomHost(new MemoryStore(), hub);
+  const { ownerKey } = (await (await host.init({ id: "test.0123456789abcdef", groupId: -5 })).json()) as { ownerKey: string };
+  const call = (method: string, path: string, key: string, body?: BodyInit) =>
+    host.fetch(new Request(`https://room.example/r/test.0123456789abcdef${path}`, { method, headers: { authorization: `Bearer ${key}` }, body }));
+  const status = (r: Promise<Response | undefined>) => Promise.race([r.then((x) => x?.status), Bun.sleep(500).then(() => "no answer")]);
+  const { key } = (await (await call("POST", "/members", ownerKey, JSON.stringify({ name: "designer" })))!.json()) as { key: string };
+
+  const stalled = () => new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode('{"text":')) });
+  expect(await status(call("POST", "/say", "a-revoked-key", stalled()))).toBe(401);
+  expect(await status(call("GET", "/status", ownerKey))).toBe(200);
+
+  let finish = () => {};
+  const slow = call("POST", "/ack", key, new ReadableStream({
+    start: (c) => {
+      c.enqueue(new TextEncoder().encode('{"version":'));
+      finish = () => {
+        c.enqueue(new TextEncoder().encode("1}"));
+        c.close();
+      };
+    },
+  }));
+  expect(await status(call("GET", "/status", ownerKey))).toBe(200);
+  expect(await status(call("PATCH", "/config", ownerKey, JSON.stringify({ loopLimit: 5 })))).toBe(200);
+  finish();
+  expect(await status(slow)).toBe(200);
 });
