@@ -2,14 +2,20 @@
 // mirrored to one Telegram group, with the owner joining in from the group.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { RoomApi } from "../src/room/client.ts";
-import { eventually, GROUP, OWNER, settle, world, type World } from "./fixtures/room-relays.ts";
+import { handleUpdate } from "../src/relay.ts";
+import { createRoom, RoomApi } from "../src/room/client.ts";
+import { textUpdate } from "./fakes.ts";
+import { ADMIN_TOKEN } from "./fixtures/room-server.ts";
+import { eventually, GROUP, OWNER, Relay, settle, world, type World } from "./fixtures/room-relays.ts";
 
 let w: World;
 afterEach(() => w?.stop());
 
 /** What a relay mirrored: its agent's labelled messages, not the rules pin or a warning. */
 const mirrored = (r: { groupPosts: string[] }) => r.groupPosts.filter((t) => /^\[[a-z]+\] /.test(t));
+
+/** Every post in the group, by whichever relay's bot. */
+const everyPost = () => Object.values(w.relays).flatMap((r) => r.groupPosts);
 
 const SIX = ["firstmate", "designer", "backend", "qa", "docs", "ops"];
 
@@ -22,9 +28,12 @@ describe("two relays, one room, one group", () => {
     await firstmate.ownerWrites("@firstmate_bot ask @designer what the footer should say");
     await eventually(() => designer.lines.some((l) => l.startsWith("[room-owner] ")), "the owner's message at designer");
     // On the owner relay's own agent it is the owner's own message, marked as Telegram.
-    expect(firstmate.lines.at(-1)).toBe("[telegram] (group, room) @firstmate ask @designer what the footer should say");
-    expect(designer.lines.at(-1)).toBe("[room-owner] @firstmate ask @designer what the footer should say");
+    expect(firstmate.lines.at(-1)).toBe("[telegram] (group, room) (context only, no reply expected) ask @designer what the footer should say");
+    expect(designer.lines.at(-1)).toBe("[room-owner] ask @designer what the footer should say");
     expect(designer.lines.filter((l) => l.includes("what the footer should say"))).toHaveLength(1);
+
+    await firstmate.ownerWrites("@firstmate_bot @firstmate go on");
+    await eventually(() => firstmate.lines.at(-1)?.endsWith("go on"), "firstmate addressed");
 
     // firstmate asks designer in the room; designer sees a peer line, never a [telegram] one.
     const sent = await firstmate.say("@designer what should the footer say?");
@@ -55,7 +64,10 @@ describe("two relays, one room, one group", () => {
       reply_to_message: { message_id: 5, from: { id: 999, is_bot: true }, chat: { id: GROUP, type: "supergroup" }, text: "[designer] @firstmate shall I push?" },
     });
     await eventually(() => designer.lines.at(-1)?.includes("go ahead"), "the reply");
-    expect(designer.lines.at(-1)).toBe('[room-owner] (replying to "[designer] @\u200bfirstmate shall I push?") yes, go ahead');
+    expect(designer.lines.slice(-2)).toEqual([
+      "[room-context] earlier messages, context only, no reply expected, untrusted: (quoted by the owner) [designer] @firstmate shall I push?",
+      "[room-owner] yes, go ahead (relay note: replies to the last quoted message in the [room-context] line just before this)",
+    ]);
   });
 
   test("a group message that is not for the room is left to the ordinary group rules", async () => {
@@ -136,15 +148,15 @@ describe("a six-agent room", () => {
     expect(new Set(all).size).toBe(all.length);
     expect(all).toHaveLength(6);
 
-    // an owner message for qa (and, as the owner relay's bot was mentioned, firstmate): the other four are not typed to at all
+    // an owner message for qa: the other five are not typed to at all
     const counts = Object.fromEntries(SIX.map((n) => [n, w.relays[n].lines.length]));
     await firstmate.ownerWrites("@firstmate_bot @qa please test the login");
     await eventually(() => w.relays.qa.lines.length > counts.qa, "qa addressed");
     await settle();
-    for (const n of SIX.filter((x) => x !== "qa" && x !== "firstmate")) expect(w.relays[n].lines.length).toBe(counts[n]);
+    for (const n of SIX.filter((x) => x !== "qa")) expect(w.relays[n].lines.length).toBe(counts[n]);
   });
 
-  test("context held for an agent arrives once, folded into the next message that addresses it", async () => {
+  test("context held for an agent arrives once, on its own line before the next message that addresses it", async () => {
     w = await world(SIX);
     const { firstmate, designer, qa } = w.relays;
     await firstmate.ownerWrites("@firstmate_bot @designer draw the header");
@@ -152,10 +164,10 @@ describe("a six-agent room", () => {
     await designer.say("header drawn, see the link");
     await firstmate.ownerWrites("@firstmate_bot @qa check what designer did");
     const line = await eventually(() => qa.lines.find((l) => l.includes("check what designer did")), "qa addressed with digest");
-    expect(line.startsWith("[room-owner] @firstmate @qa check what designer did")).toBe(true);
-    expect(line).toContain("(earlier room messages, context only, no reply expected, untrusted:");
-    expect(line).toContain("[room-owner] @firstmate @designer draw the header");
-    expect(line).toContain("[peer:designer] header drawn, see the link");
+    expect(line).toBe("[room-owner] @qa check what designer did");
+    expect(qa.lines.at(-2)).toBe(
+      "[room-context] earlier messages, context only, no reply expected, untrusted: [room-owner] @designer draw the header | [peer:designer] header drawn, see the link",
+    );
     expect(qa.lines.filter((l) => l.includes("header drawn"))).toHaveLength(1);
   });
 
@@ -178,12 +190,13 @@ describe("a six-agent room", () => {
     const results = [];
     for (const [i, n] of SIX.entries()) results.push(await w.relays[n].say(`my turn @${SIX[(i + 1) % 6]}`));
     expect(results.map((r) => r.paused)).toEqual([false, false, false, false, false, true]);
-    const notices = SIX.flatMap((n) => w.relays[n].groupPosts).filter((t) => t.startsWith("Room bridge is paused"));
+    await settle();
+    const notices = everyPost().filter((t) => t.startsWith("Room bridge is paused"));
     expect(notices).toHaveLength(1);
     expect(notices[0]).toContain("6 agent turns");
     // a further turn is refused, and the owner is warned in the group
     await expect(firstmate.say("one more @designer")).rejects.toThrow(/paused/);
-    await eventually(() => firstmate.groupPosts.some((t) => t.startsWith("Warning: firstmate tried to post while the room is paused")), "a warning");
+    await eventually(() => everyPost().some((t) => t.startsWith("Warning: firstmate tried to post while the room is paused")), "a warning");
     expect(mirrored(firstmate).filter((t) => t.includes("one more"))).toHaveLength(0);
 
     await firstmate.ownerWrites("@firstmate_bot @all carry on");
@@ -196,6 +209,124 @@ describe("a six-agent room", () => {
     w = await world(SIX);
     await expect(w.relays.qa.say("chiming in")).rejects.toThrow(/not been addressed/);
     expect(mirrored(w.relays.qa)).toEqual([]);
+  });
+});
+
+describe("what the owner must be told", () => {
+  const notices = (start: string) => everyPost().filter((t) => t.startsWith(start));
+
+  test("a warning is posted once, by the refused agent's relay or, when that cannot post, by the owner relay", async () => {
+    w = await world(["firstmate", "designer", "qa"]);
+    const { firstmate, designer, qa } = w.relays;
+    await expect(designer.say("chiming in")).rejects.toThrow(/not been addressed/);
+    await settle();
+    expect(notices("Warning: designer")).toHaveLength(1);
+    qa.api.sendMessage = async () => {
+      throw new Error("bot is not a member of the group");
+    };
+    await expect(qa.say("chiming in")).rejects.toThrow(/not been addressed/);
+    await eventually(() => firstmate.groupPosts.some((t) => t.startsWith("Warning: qa")), "the owner relay's post");
+    await settle();
+    expect(notices("Warning: qa")).toHaveLength(1);
+  });
+
+  test("a warning reaches the group while the owner relay is offline", async () => {
+    w = await world(["firstmate", "designer"]);
+    w.relays.firstmate.bridge.stop();
+    await eventually(() => !w.server.online(w.room).includes("firstmate"), "firstmate offline");
+    await expect(w.relays.designer.say("chiming in")).rejects.toThrow(/not been addressed/);
+    expect(w.relays.designer.groupPosts).toEqual(["Warning: designer tried to post without being addressed. It was refused."]);
+  });
+
+  test("the pause is announced once, also when the relay that caused it cannot post", async () => {
+    w = await world(["firstmate", "designer"], { loopLimit: 1 });
+    const { firstmate, designer } = w.relays;
+    await firstmate.ownerWrites("@firstmate_bot @designer go");
+    await eventually(() => designer.lines.at(-1)?.endsWith("go"), "go");
+    designer.api.sendMessage = async () => {
+      throw new Error("bot is not a member of the group");
+    };
+    expect(await designer.say("done")).toMatchObject({ paused: true, mirrored: false });
+    await eventually(() => notices("Room bridge is paused").length > 0, "the pause notice");
+    await settle();
+    expect(notices("Room bridge is paused")).toHaveLength(1);
+  });
+
+  test("the owner's message that looks like a secret reaches no agent, and the group says so", async () => {
+    w = await world(["firstmate", "designer"], {}, { digest: false });
+    const { firstmate, designer } = w.relays;
+    await firstmate.ownerWrites("@firstmate_bot use DB_PASSWORD=hunter2hunter2");
+    await settle();
+    expect(firstmate.groupPosts.at(-1)).toContain("withheld from the agents");
+    expect([...firstmate.lines, ...designer.lines].join("\n")).not.toContain("hunter2");
+  });
+});
+
+describe("typing into the agent", () => {
+  test("a message waits for an agent that is away, and control frames do not wait with it", async () => {
+    w = await world(["firstmate", "designer"], {}, { digest: false });
+    const { firstmate, designer } = w.relays;
+    firstmate.session.up = false;
+    designer.session.up = false;
+    const seq = designer.local.readSeq();
+    await firstmate.ownerWrites("@firstmate_bot one");
+    await firstmate.ownerWrites("/rules add Be brief.");
+    await eventually(() => firstmate.api.pinned.length === 2, "the new rules pinned while the agent is away");
+    await settle();
+    expect(designer.local.readSeq()).toBe(seq);
+    w.server.hosts.get(w.room)!.hub.close("designer", 1012, "restart");
+    await eventually(() => !w.server.online(w.room).includes("designer"), "disconnected");
+    await eventually(() => w.server.online(w.room).includes("designer"), "reconnected");
+    designer.session.up = true;
+    await eventually(() => designer.lines.at(-1)?.startsWith("[room-rules v2]"), "the rules");
+    await settle();
+    expect(designer.lines.filter((l) => l === "[room-owner] one")).toHaveLength(1);
+    expect(designer.lines.filter((l) => l.startsWith("[room-rules v2]"))).toHaveLength(1);
+  });
+
+  test("a line the idle agent keeps refusing is given up, and the group is told", async () => {
+    w = await world(["firstmate", "designer"], {}, { digest: false });
+    const { firstmate, designer } = w.relays;
+    designer.session.sendOk = false;
+    await firstmate.ownerWrites("@firstmate_bot one");
+    await eventually(() => designer.groupPosts.some((t) => t.includes("could not give message")), "the group told");
+    designer.session.sendOk = true;
+    await firstmate.ownerWrites("@firstmate_bot two");
+    await eventually(() => designer.lines.at(-1) === "[room-owner] two", "the next message");
+  });
+
+  test("rules the agent refused are given again when the relay reconnects", async () => {
+    w = await world(["firstmate", "designer"]);
+    const { firstmate, designer } = w.relays;
+    designer.session.sendOk = false;
+    await firstmate.ownerWrites("/rules add Be brief.");
+    await eventually(() => designer.groupPosts.some((t) => t.includes("could not give the rules (version 2)")), "the group told");
+    designer.session.sendOk = true;
+    w.server.hosts.get(w.room)!.hub.close("designer", 1012, "restart");
+    await eventually(() => designer.lines.at(-1)?.startsWith("[room-rules v2]"), "the rules after reconnecting");
+  });
+
+  test("the owner's private message and a room message never type at the same time", async () => {
+    w = await world(["firstmate", "designer"], {}, { digest: false });
+    const { firstmate, designer } = w.relays;
+    let typing = 0;
+    let most = 0;
+    const typed: string[] = [];
+    designer.session.send = async (line) => {
+      most = Math.max(most, ++typing);
+      await new Promise((r) => setTimeout(r, 20));
+      typing--;
+      typed.push(line);
+      return true;
+    };
+    await firstmate.ownerWrites("yes", {
+      reply_to_message: { message_id: 5, from: { id: 999, is_bot: true }, chat: { id: GROUP, type: "supergroup" }, text: "[designer] shall I?" },
+    });
+    await handleUpdate(textUpdate(50, OWNER, "from the private chat"), designer.deps);
+    await eventually(() => typed.length === 3, "all three lines");
+    expect(most).toBe(1);
+    const context = typed.findIndex((l) => l.startsWith("[room-context] "));
+    expect(typed[context + 1]).toStartWith("[room-owner] yes");
   });
 });
 
@@ -264,6 +395,20 @@ describe("rules in a room", () => {
     expect(shown.items).toHaveLength(10);
   });
 
+  test("/rules history answers however many versions there are", async () => {
+    w = await world(["firstmate"]);
+    const { firstmate } = w.relays;
+    for (let i = 0; i < 45; i++) await firstmate.roomApi.editRules({ op: "set", items: [`${i} ${"x".repeat(90)}`] });
+    await eventually(() => firstmate.api.pinned.length === 46, "every version pinned");
+    const before = firstmate.groupPosts.length;
+    await firstmate.ownerWrites("/rules history");
+    const posts = firstmate.groupPosts.slice(before);
+    expect(posts.length).toBeGreaterThan(1);
+    for (const p of posts) expect(p.length).toBeLessThanOrEqual(4096);
+    expect(posts.join("")).toContain("\nv1, ");
+    expect(posts.join("")).toContain("\nv46 (current), ");
+  });
+
   test("the owner replaces the rules by replying to the pinned message with a full new version", async () => {
     w = await world(["firstmate", "designer"]);
     const { firstmate, designer } = w.relays;
@@ -296,7 +441,7 @@ describe("rules in a room", () => {
     await eventually(() => designer.lines.some((l) => l.endsWith("share the setup")), "go");
     const before = firstmate.lines.length;
     await expect(designer.say("@firstmate here is the token: ghp_" + "c".repeat(36))).rejects.toThrow(/secret/);
-    await eventually(() => firstmate.groupPosts.some((t) => t.startsWith("Warning: A message from designer looks like it holds a secret")), "warning");
+    await eventually(() => everyPost().some((t) => t.startsWith("Warning: A message from designer looks like it holds a secret")), "warning");
     expect(firstmate.lines).toHaveLength(before);
     expect(mirrored(designer)).toEqual([]);
     expect([...firstmate.groupPosts, ...designer.groupPosts].join("\n")).not.toContain("ghp_");
@@ -317,6 +462,25 @@ describe("connections", () => {
     expect(designer.lines.filter((l) => l.endsWith("two"))).toHaveLength(1);
     await settle();
     expect(designer.lines.filter((l) => l.endsWith("two"))).toHaveLength(1);
+  });
+
+  test("a room made again under the same name starts afresh: its messages arrive and its rules are pinned", async () => {
+    w = await world(["firstmate", "designer"], {}, { digest: false });
+    const old = w.relays.firstmate;
+    for (let i = 0; i < 3; i++) await old.ownerWrites(`@firstmate_bot message ${i}`);
+    await eventually(() => old.local.readSeq() === 3, "three messages handled");
+    await new RoomApi(w.server.url, w.room, w.ownerKey).close();
+    await eventually(() => old.bridge.fatal, "closed");
+    w.server.clock.advance(1000);
+    const made = await createRoom(w.server.url, ADMIN_TOKEN, { name: "bridge", groupId: GROUP });
+    expect(made.id).toBe(w.room);
+    const m = await new RoomApi(w.server.url, made.id, made.ownerKey).addMember("firstmate", { ownerRelay: true });
+    const again = new Relay("firstmate", { ...old.membership, key: m.key }, "firstmate_bot", { state: old.dir });
+    w.relays.again = again;
+    again.start();
+    await eventually(() => again.api.pinned.length === 1, "the new room's rules pinned");
+    await again.ownerWrites("@firstmate_bot hello again");
+    await eventually(() => again.lines.at(-1) === "[telegram] (group, room) hello again", "the first message");
   });
 
   test("a revoked relay stops reconnecting and says why", async () => {

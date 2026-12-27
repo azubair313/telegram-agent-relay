@@ -6,9 +6,6 @@ import { RoomHost, type SocketHub } from "../../room/src/host.ts";
 import { routeRequest } from "../../room/src/router.ts";
 import type { ServerFrame } from "../../room/src/protocol.ts";
 
-/** The request Bun handed to fetch(), by the copy the router made of it: Bun upgrades only the original. */
-const ORIGINALS = new WeakMap<Request, Request>();
-
 type Sock = import("bun").ServerWebSocket<{ room: string; name: string }>;
 
 export const ADMIN_TOKEN = "test-admin-token-0123456789";
@@ -35,8 +32,7 @@ class Hub implements SocketHub {
       old.close(4000, "replaced by a newer connection");
     }
     this.waiting.set(name, []);
-    // Bun upgrades only the request it handed to fetch(), not the copy the router made.
-    if (!this.server().upgrade(ORIGINALS.get(req) ?? req, { data: { room: this.room, name } })) {
+    if (!this.server().upgrade(req, { data: { room: this.room, name } })) {
       this.waiting.delete(name);
       return new Response("upgrade failed", { status: 400 });
     }
@@ -84,10 +80,7 @@ export class RoomServer {
           const entry = this.entry(routed.id);
           return entry.host.init({ id: routed.id, groupId: routed.groupId, config: routed.config });
         }
-        const entry = this.entry(routed.route.id);
-        const inner = new Request(new URL(routed.route.rest + url.search, url.origin), req);
-        ORIGINALS.set(inner, req);
-        return entry.host.fetch(inner);
+        return this.entry(routed.id).host.fetch(req);
       },
       websocket: {
         open: (ws) => {

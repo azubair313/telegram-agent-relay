@@ -1,7 +1,7 @@
 // Relays that run in one process against the stand-in room service: each has its own folder
 // (its "machine"), its own fake bot, its own fake agent pane and its own room membership.
 
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRoom, RoomApi } from "../../src/room/client.ts";
@@ -44,11 +44,9 @@ export class Relay {
     readonly name: string,
     readonly membership: Membership,
     readonly botUsername: string,
-    base: string,
-    opts: { reconnectMs?: number } = {},
+    opts: { state?: string } = {},
   ) {
-    this.dir = mkdtempSync(join(tmpdir(), `tg-room-${name}-`));
-    mkdirSync(this.dir, { recursive: true });
+    this.dir = opts.state ?? mkdtempSync(join(tmpdir(), `tg-room-${name}-`));
     this.local = new RoomLocalState(this.dir, membership.room);
     this.roomApi = new RoomApi(membership.url, membership.room, membership.key);
     let clock = 5_000_000;
@@ -66,6 +64,7 @@ export class Relay {
       now: () => clock,
       sleep: async (ms) => {
         clock += ms;
+        await new Promise((r) => setTimeout(r, 1)); // the bridge retries for as long as the agent is away
       },
       composerWaitMs: 100,
       composerPollMs: 10,
@@ -79,7 +78,7 @@ export class Relay {
       botUsername,
       retryMs: 0,
       attempts: 2,
-      connection: { backoffMs: { first: opts.reconnectMs ?? 30, max: 100 }, pingMs: 200, deadMs: 1000 },
+      connection: { backoffMs: { first: 30, max: 100 }, pingMs: 200, deadMs: 1000 },
     });
     this.deps.room = this.bridge;
   }
@@ -147,7 +146,7 @@ export async function world(names: string[], config: Record<string, number> = {}
   const relays: Record<string, Relay> = {};
   for (const [i, name] of names.entries()) {
     const m = await owner.addMember(name, { ownerRelay: i === 0, digest: opts.digest });
-    relays[name] = new Relay(name, { url: server.url, room: made.id, name, key: m.key, groupId: GROUP }, `${name}_bot`, server.url);
+    relays[name] = new Relay(name, { url: server.url, room: made.id, name, key: m.key, groupId: GROUP }, `${name}_bot`);
   }
   if (opts.start !== false) {
     for (const r of Object.values(relays)) r.start();

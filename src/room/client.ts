@@ -1,7 +1,7 @@
 // The relay's side of the wire: HTTP calls to the room, and the WebSocket that delivers messages.
 // Errors never hold the key. The key goes only in an Authorization header, never in a URL.
 
-import type { Attachment, MemberInfo, RoomConfig, RoomInfo, RulesDoc, ServerFrame } from "../../room/src/protocol.ts";
+import type { Attachment, MemberInfo, Notice, RoomConfig, RoomInfo, RulesDoc, ServerFrame } from "../../room/src/protocol.ts";
 
 export class RoomError extends Error {
   constructor(
@@ -9,6 +9,8 @@ export class RoomError extends Error {
     readonly code: string,
     readonly status: number,
     readonly retryAfterMs?: number,
+    /** What this relay is to post in the group for the owner. */
+    readonly notice?: Notice,
   ) {
     super(message);
     this.name = "RoomError";
@@ -22,6 +24,8 @@ export interface SayResult {
   resumed: boolean;
   agentTurns: number;
   limit: number;
+  /** Set when this message paused the room: what to post in the group for the owner. */
+  notice?: Notice;
 }
 
 export interface StatusResult {
@@ -59,14 +63,14 @@ async function request<T>(fetchFn: typeof fetch, method: string, url: string, ke
   } catch (err) {
     throw new RoomError(`the room service could not be reached: ${(err as Error).message}`, "unreachable", 0);
   }
-  let doc: { ok?: boolean; error?: { code?: string; message?: string; retryAfterMs?: number } } & Record<string, unknown>;
+  let doc: { ok?: boolean; error?: { code?: string; message?: string; retryAfterMs?: number; notice?: Notice } } & Record<string, unknown>;
   try {
     doc = (await res.json()) as typeof doc;
   } catch {
     throw new RoomError(`the room service sent a reply that is not JSON (HTTP ${res.status})`, "bad_reply", res.status);
   }
   if (!res.ok || doc.ok === false) {
-    throw new RoomError(doc.error?.message ?? `the room service refused the request (HTTP ${res.status})`, doc.error?.code ?? "error", res.status, doc.error?.retryAfterMs);
+    throw new RoomError(doc.error?.message ?? `the room service refused the request (HTTP ${res.status})`, doc.error?.code ?? "error", res.status, doc.error?.retryAfterMs, doc.error?.notice);
   }
   return doc as T;
 }
@@ -93,11 +97,14 @@ export class RoomApi {
     return request<T>(this.fetchFn, method, `${this.url}/r/${encodeURIComponent(this.room)}${path}`, this.key, body);
   }
 
-  say(text: string, opts: { attachments?: Attachment[]; as?: "owner" } = {}): Promise<SayResult> {
+  say(text: string, opts: { attachments?: Attachment[]; as?: "owner"; quote?: string } = {}): Promise<SayResult> {
     return this.call("POST", "/say", { text, ...opts });
   }
   ack(version: number): Promise<{ version: number }> {
     return this.call("POST", "/ack", { version });
+  }
+  notice(id: number, status: "claim" | "posted" | "failed"): Promise<{ granted: boolean; done: boolean }> {
+    return this.call("POST", "/notice", { id, status });
   }
   status(): Promise<StatusResult> {
     return this.call("GET", "/status");
@@ -122,9 +129,6 @@ export class RoomApi {
   }
   setConfig(patch: Partial<RoomConfig>): Promise<{ config: RoomConfig }> {
     return this.call("PATCH", "/config", patch);
-  }
-  resume(): Promise<unknown> {
-    return this.call("POST", "/resume");
   }
   close(): Promise<unknown> {
     return this.call("DELETE", "/room");

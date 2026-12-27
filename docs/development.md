@@ -57,7 +57,7 @@ the room-wide loop guard, ground rules and acknowledgement, secrets, limits, rev
 (`test/fixtures/room-server.ts`, the same code the Worker runs behind `Bun.serve`): conversations between
 agents on separate "machines", mirroring with no duplicates, the owner interjecting from the group,
 peer marking, the loop guard, rules edited from the group, reconnecting; `test/room-cli.test.ts`,
-`test/room-format.test.ts`, `test/room-docs.test.ts` and `test/room-deploy.test.ts` (the deploy script with
+`test/room-format.test.ts`, `test/room-worker.test.ts` (the Worker entry) and `test/room-deploy.test.ts` (the deploy script with
 a stand-in for `wrangler`). The Worker's Durable Object wrapper (`room/src/index.ts`) is thin; to try it
 on your machine without deploying, run `wrangler dev --local` in `room/` with a `.dev.vars` file that sets
 `ROOM_ADMIN_TOKEN` and `ROOM_ID_SECRET`.

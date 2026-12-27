@@ -104,6 +104,15 @@ export async function waitForEmptyComposer(
   }
 }
 
+const paneQueues = new WeakMap<PrimarySession, Promise<unknown>>();
+
+/** Run fn when no one else is typing into this session. Everything that types into the agent goes through here. */
+export function withPane<T>(session: PrimarySession, fn: () => Promise<T>): Promise<T> {
+  const run = (paneQueues.get(session) ?? Promise.resolve()).then(fn);
+  paneQueues.set(session, run.catch(() => undefined));
+  return run;
+}
+
 async function say(d: RelayDeps, chatId: number, text: string): Promise<void> {
   try {
     for (const piece of splitMessage(text)) {
@@ -182,11 +191,14 @@ async function inject(d: RelayDeps, update: TgUpdate, chatId: number, line: stri
  * are queued instead, so they stay in order. True when every line was injected or queued.
  */
 async function deliver(d: RelayDeps, update: TgUpdate, chatId: number, lines: string[]): Promise<boolean> {
-  for (const [i, line] of lines.entries()) {
-    const why = await inject(d, update, chatId, line);
-    if (why !== null) return queueInstead(d, update, chatId, lines, i, why);
-  }
-  return true;
+  const stopped = await withPane(d.session, async () => {
+    for (const [i, line] of lines.entries()) {
+      const why = await inject(d, update, chatId, line);
+      if (why !== null) return { i, why };
+    }
+    return null;
+  });
+  return stopped === null || queueInstead(d, update, chatId, lines, stopped.i, stopped.why);
 }
 
 /**

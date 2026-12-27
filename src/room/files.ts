@@ -5,8 +5,8 @@
 //   room-admin.json    the owner's access to rooms made from this machine: the owner key
 //   room-service.json  the deployed service's address and admin token (written by the deploy script)
 //
-// The relay's state folder also keeps, per room, the last message handled (so a restart picks up
-// where it stopped) and the message that holds the pinned rules.
+// The relay's state folder also keeps, per room, when the room was made, the last message handled
+// (so a restart picks up where it stopped) and the message that holds the pinned rules.
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -40,10 +40,8 @@ export interface RoomPaths {
 }
 
 export function roomPaths(env: NodeJS.ProcessEnv = process.env): RoomPaths {
-  const home = env.HOME || homedir();
-  const membership = env.TG_ROOM_FILE || join(home, ".config", "telegram-relay", "room.json");
-  const dir = dirname(membership);
-  return { membership, admin: join(dir, "room-admin.json"), service: join(dir, "room-service.json") };
+  const dir = join(env.HOME || homedir(), ".config", "telegram-relay");
+  return { membership: join(dir, "room.json"), admin: join(dir, "room-admin.json"), service: join(dir, "room-service.json") };
 }
 
 function writePrivate(path: string, text: string): void {
@@ -115,10 +113,6 @@ export function readService(path: string): ServiceRecord | null {
   return { url: doc.url, adminToken: doc.adminToken };
 }
 
-export function writeService(path: string, r: ServiceRecord): void {
-  writePrivate(path, `${JSON.stringify(r, null, 2)}\n`);
-}
-
 // ---------------------------------------------------------------------------------------------
 // Per-room progress, in the relay's state folder.
 
@@ -134,6 +128,21 @@ export class RoomLocalState {
 
   private file(kind: string): string {
     return join(this.dir, `room-${this.room}.${kind}`);
+  }
+
+  /**
+   * Start from the room's newest message, with no rules pinned, unless this state is already of the
+   * room made at that time. A room made again under the same name has the same id but counts from 1.
+   */
+  adopt(createdAt: number, head: number): void {
+    try {
+      if (readFileSync(this.file("made"), "utf8").trim() === String(createdAt)) return;
+    } catch {
+      // the first connection
+    }
+    removeFile(this.file("pin"));
+    this.writeSeq(head);
+    writePrivate(this.file("made"), `${createdAt}\n`);
   }
 
   /** The last message seq handled, or undefined before the first connection. */

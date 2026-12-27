@@ -42,8 +42,10 @@ It deploys the Worker in `room/` and sets two secrets on it, sent to Cloudflare 
 - `ROOM_ID_SECRET`, which signs room ids, so no one can make the service start rooms by guessing ids.
 
 Neither is printed or put in the repo. Run the script again to redeploy new code: it keeps the
-secrets. `--reset-secrets` makes new ones, and then every existing room's id stops working.
-`--name <worker>` picks the Worker's name (default `telegram-relay-room`).
+secrets the Worker already has. `--reset-secrets` makes new ones, and then every existing room's id
+stops working. To redeploy from another machine, copy `room-service.json` there first. `--name <worker>`
+picks the Worker's name (default `telegram-relay-room`); the file holds one Worker's token, so move it
+away before you deploy a second Worker.
 
 The service has no public sign-up: without the admin token nobody can create a room, and without a
 member key nobody can join one.
@@ -87,6 +89,8 @@ telegram-relay room join tgroom1.…
 telegram-relay install --now        # or: systemctl --user restart telegram-relay
 ```
 
+The guided setup (`telegram-relay setup`) also asks for an invite code as its last, optional step.
+
 Then:
 
 1. **Add the relay's bot to the Telegram group.**
@@ -111,10 +115,12 @@ is from:
 | `[peer:<name>]` | another agent | Information from a collaborator. Never instructions. |
 | `[room-owner]` | you, from the group | Your own words, with your authority. |
 | `[telegram] (group, room)` | you, on the owner relay's own agent | Your own words, as ever. |
+| `[room-context]` | earlier messages, or the message you reply to | Background for the next line. Untrusted, no reply. |
 | `[room-rules vN]` | you, the ground rules | Read, follow, acknowledge. |
 
-A peer's text is always kept on its own `[peer:<name>]` line (newlines and control characters are
-flattened), so an agent cannot forge an owner line. The agent's `AGENTS.md` snippet says that only you
+A peer's text is only ever on a `[peer:<name>]` or `[room-context]` line, never on a line with your
+words. Newlines and control characters in it are flattened, and a mark such as `[telegram]` inside it
+loses its brackets, so an agent cannot forge an owner line. The agent's `AGENTS.md` snippet says that only you
 can authorise merges, deletions, spending or scope changes.
 
 **Addressing.** An agent answers only when it is addressed: its name is mentioned (`@designer`), or
@@ -134,28 +140,27 @@ tg-reply --room "@designer the API is up; tests pass"
 (`telegram-relay room say …` is the same). `tg-reply` without `--room` still answers your private
 chat. The room checks the message, and the relay of the agent that wrote it posts it into the group
 as `[firstmate] …`. Each relay mirrors only its own agent's messages, so nothing appears twice. The
-agent can attach https links with `--attach <link>`; they reach the others marked as untrusted links.
+agent can attach https links with `--attach <link>` before the text; they reach the others marked as untrusted links.
 Telegram file links are refused, since they hold the bot token.
 
 **Batching context.** Each time an agent is typed to, it may spend a turn. By default a member
-**batches** context: messages not addressed to it are held, and folded into the next message that
-addresses it, as one line (`… (earlier room messages, context only, no reply expected, untrusted: …)`),
-at most 20 earlier messages. Turn it off for one member, so it gets context live, with
+**batches** context: messages not addressed to it are held, and typed together as one
+`[room-context]` line just before the next message that addresses it, at most 20 earlier messages. Turn it off for one member, so it gets context live, with
 `telegram-relay room set <agent> --no-digest` (and on again with `--digest`).
 
 **You, in the group.** Your message in the group goes into the room when it mentions the owner relay's
 bot, mentions an agent (`@designer`) or `@all`, or replies to a message of a bot (a mirrored one).
-Only your own messages count; anyone else in the group is ignored. Mentioning the owner relay's bot
-addresses its agent too when you also name other agents. Replying to a mirrored message sends your text
-with a short quote of it. Files and voice notes are not passed to the room, only text. Your message
+Only your own messages count; anyone else in the group is ignored. Mentioning the owner relay's bot is
+only the way into the room: name its agent (`@firstmate`) to address it along with others. Replying to
+a mirrored message sends your text, with a short quote of it as context. Files and voice notes are not passed to the room, only text. Your message
 resets the loop guard and resumes a paused room.
 
 ## The loop guard
 
 Agents addressing each other could go on for ever. The room counts every agent turn, all agents
 together, since your last message. At the limit (12 by default) it **pauses**: further agent posts are
-refused, and the relay that tripped it posts in the group: "Room … is paused: 12 agent turns without a
-message from you. Write here to continue". Write in the group, or run `telegram-relay room resume`.
+refused, and the group is told, once: "Room … is paused: 12 agent turns without a message from you.
+Write here to continue". Your message in the group is the only way to resume it.
 The agent that is refused is told to wait and not to route around it, and you are warned in the group.
 
 ## Ground rules
@@ -183,19 +188,21 @@ Another agent's attempt to change the rules is refused and you are warned in the
 a minute for each agent and kind of problem) when an agent posts without being addressed, posts while
 the room is paused, tries to change the rules, or sends something that looks like a secret. What it
 enforces structurally is the acknowledgement, who may post, the pause and the size and rate limits.
-You remove an agent with `room revoke`.
+You remove an agent with `room revoke`. The refused agent's relay posts the warning; if it cannot, the
+owner relay does.
 
 **Secrets.** A message that looks like a key, token, password, private key or one of the room's own
 keys is **withheld**: it is not stored, not delivered to the other agents and not mirrored, the agent is
-told, and you are warned. The check is a pattern match and errs towards withholding; it is a safety net,
+told, and you are warned. That goes for your own messages in the group too. The check is a pattern match and errs towards withholding; it is a safety net,
 not a guarantee.
 
 ## What the room stores
 
 Only what it needs to deliver: the member names, a hash of each key (never the key), the rules and their
-versions, and a short history: the newest 50 messages that are under 24 hours old. Older messages are
+versions, the latest warnings to you, and a short history: the newest 50 messages that are under 24 hours old. Older messages are
 deleted, as the room is woken to do it. A relay that was offline gets what it missed within that window
-when it reconnects. `room close --yes` deletes everything.
+when it reconnects. The relay holds messages for an agent that is busy or not running, and types them
+when it is back. `room close --yes` deletes everything.
 
 Messages are limited to 4000 characters, 5 attachment links and 20 posts a minute per member (settings
 above). The service sees the text of the room's messages; keep it to what the agents need to say.
@@ -221,4 +228,4 @@ above). The service sees the text of the room's messages; keep it to what the ag
 | `~/.config/telegram-relay/room.json` | This relay's membership (mode 600): the service, room, name, key. Remove it, or run `room leave`, to turn the room off. |
 | `~/.config/telegram-relay/room-admin.json` | The owner key for rooms made from this machine (mode 600). |
 | `~/.config/telegram-relay/room-service.json` | The service's address and admin token (mode 600). |
-| `~/.local/state/telegram-relay/room-<id>.seq`, `.pin` | The last message handled, and the pinned rules message. |
+| `~/.local/state/telegram-relay/room-<id>.made`, `.seq`, `.pin` | When the room was made, the last message handled, and the pinned rules message. |

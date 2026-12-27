@@ -14,13 +14,6 @@ export interface ServiceSecrets {
   ROOM_ID_SECRET?: string;
 }
 
-export interface RoomRoute {
-  /** The room's id, signature checked. */
-  id: string;
-  /** The path inside the room, such as /say. */
-  rest: string;
-}
-
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 }
@@ -34,7 +27,8 @@ function safeEqual(a: string, b: string): boolean {
 
 export type Routed =
   | { kind: "response"; response: Response }
-  | { kind: "room"; route: RoomRoute }
+  /** For the room with this id, signature checked. The request goes to it as it came. */
+  | { kind: "room"; id: string }
   | { kind: "create"; id: string; groupId: number; config: Record<string, number> };
 
 /** Decide what a request is. A room is woken only for a request whose room id is signed. */
@@ -72,17 +66,14 @@ export async function routeRequest(req: Request, env: ServiceSecrets): Promise<R
     return { kind: "create", id, groupId: body.groupId, config };
   }
 
-  const m = /^\/r\/([^/]+)(\/.*)?$/.exec(url.pathname);
+  const m = /^\/r\/([^/]+)(?:\/.*)?$/.exec(url.pathname);
   if (m) {
     const id = decodeURIComponent(m[1]);
     if (!env.ROOM_ID_SECRET || !(await roomIdValid(env.ROOM_ID_SECRET, id))) {
       // The same answer for a room that does not exist and an id that was never valid.
       return { kind: "response", response: json(404, { ok: false, error: { code: "not_found", message: "no such room" } }) };
     }
-    const rest = m[2] ?? "/";
-    // Paths that start with /__ are the Worker's own way into a room, never a client's.
-    if (rest.startsWith("/__")) return { kind: "response", response: json(404, { ok: false, error: { code: "not_found", message: "no such endpoint" } }) };
-    return { kind: "room", route: { id, rest } };
+    return { kind: "room", id };
   }
   return { kind: "response", response: json(404, { ok: false, error: { code: "not_found", message: "no such endpoint" } }) };
 }

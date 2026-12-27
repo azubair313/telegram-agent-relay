@@ -17,6 +17,7 @@ import {
   KEY_PREFIX,
   MAX_ATTACHMENTS,
   NAME_RE,
+  QUOTE_MAX_CHARS,
   RESERVED_NAMES,
   applyRulesOp,
   looksLikeSecret,
@@ -25,6 +26,7 @@ import {
   type Attachment,
   type DigestItem,
   type MemberInfo,
+  type Notice,
   type RoomConfig,
   type RoomInfo,
   type RoomMessage,
@@ -76,6 +78,8 @@ export interface Fail {
   code: string;
   message: string;
   retryAfterMs?: number;
+  /** What the refused relay posts in the group for the owner. */
+  notice?: Notice;
   effects: Effect[];
 }
 export type Ok<T = object> = { ok: true; effects: Effect[] } & T;
@@ -102,6 +106,12 @@ interface MemberRec {
   createdAt: number;
 }
 
+interface NoticeRec extends Notice {
+  /** A relay is posting it until this time. */
+  claimedUntil: number;
+  postedAt?: number;
+}
+
 interface RoomState {
   id: string;
   groupId: number;
@@ -114,6 +124,9 @@ interface RoomState {
   perAgent: Record<string, number>;
   paused: boolean;
   rulesVersion: number;
+  nextNotice: number;
+  /** The newest notice for the owner per kind: "<member>:<code>", or PAUSE_NOTICE. */
+  notices: Record<string, NoticeRec>;
 }
 
 interface RulesRec {
@@ -124,8 +137,10 @@ interface RulesRec {
   rollbackOf?: number;
 }
 
-const RULES_KEPT = 30;
 const WARN_EVERY_MS = 60_000;
+/** How long a relay that said it will post a notice has to do it. */
+const NOTICE_CLAIM_MS = 60_000;
+const PAUSE_NOTICE = "room:pause";
 
 const pad = (n: number) => String(n).padStart(10, "0");
 const msgKey = (seq: number) => `m:${pad(seq)}`;
@@ -161,7 +176,7 @@ function cleanAttachments(raw: unknown): Attachment[] | string {
   const out: Attachment[] = [];
   for (const a of raw) {
     if (typeof a !== "object" || a === null || typeof (a as Attachment).url !== "string") return "an attachment needs a url";
-    const { url, name, mime } = a as Attachment;
+    const { url } = a as Attachment;
     if (url.length > 2000 || /[\u0000-\u0020\u007f]/.test(url)) return "an attachment url is too long or has spaces or control characters";
     let u: URL;
     try {
@@ -172,17 +187,13 @@ function cleanAttachments(raw: unknown): Attachment[] | string {
     if (u.protocol !== "https:") return "attachments must be https links";
     if (u.username || u.password) return "an attachment link may not hold a login";
     if (u.hostname === "api.telegram.org") return "a Telegram file link holds the bot token and cannot be shared";
-    const item: Attachment = { url: u.toString() };
-    if (typeof name === "string" && name) item.name = name.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 100);
-    if (typeof mime === "string" && /^[\w.+-]+\/[\w.+-]+$/.test(mime) && mime.length <= 100) item.mime = mime;
-    out.push(item);
+    out.push({ url: u.toString() });
   }
   return out;
 }
 
 export class RoomCore {
   private readonly rate = new Map<string, number[]>();
-  private readonly warned = new Map<string, number>();
 
   constructor(
     private readonly store: RoomStore,
@@ -214,6 +225,7 @@ export class RoomCore {
   private info(state: RoomState): RoomInfo {
     return {
       id: state.id,
+      createdAt: state.createdAt,
       groupId: state.groupId,
       paused: state.paused,
       agentTurns: state.agentTurns,
@@ -243,15 +255,48 @@ export class RoomCore {
     this.broadcast(state, { t: "members", members: this.membersInfo(state) }, effects);
   }
 
-  /** Warn the owner, through the owner relay, at most once a minute per member and kind. */
-  private warn(state: RoomState, member: string, code: string, text: string, effects: Effect[]): void {
-    const k = `${member}:${code}`;
+  /**
+   * Something to tell the owner in the group. It goes to the owner relay when that is online, and is
+   * returned for the relay whose request caused it. Undefined when the same was posted under a minute ago.
+   */
+  private raise(state: RoomState, key: string, text: string, effects: Effect[]): Notice | undefined {
     const now = this.deps.now();
-    if (now - (this.warned.get(k) ?? 0) < WARN_EVERY_MS) return;
-    this.warned.set(k, now);
+    const last: NoticeRec | undefined = state.notices[key];
+    if (last?.postedAt !== undefined && now - last.postedAt < WARN_EVERY_MS) return undefined;
+    const rec = last && last.postedAt === undefined ? last : (state.notices[key] = { id: state.nextNotice++, text, claimedUntil: 0 });
+    const notice: Notice = { id: rec.id, text: rec.text };
     for (const m of Object.values(state.members)) {
-      if (m.ownerRelay && this.deps.online(m.name)) effects.push({ kind: "send", to: m.name, frame: { t: "warn", member, code, text } });
+      if (m.ownerRelay && this.deps.online(m.name)) effects.push({ kind: "send", to: m.name, frame: { t: "notice", ...notice } });
     }
+    return notice;
+  }
+
+  /** Refuse a member's request and warn the owner of it. */
+  private async refuse(state: RoomState, member: string, status: number, code: string, message: string, warnCode: string, warning: string): Promise<Fail> {
+    const effects: Effect[] = [];
+    const notice = this.raise(state, `${member}:${warnCode}`, `Warning: ${warning}`, effects);
+    await this.save(state);
+    return { ...fail(status, code, message, effects), ...(notice ? { notice } : {}) };
+  }
+
+  /**
+   * A relay asks to post a notice ("claim"), then says how that went ("posted" or "failed"). One relay
+   * at a time is granted it, so the group sees each notice once.
+   */
+  async notice(key: string | null, id: unknown, status: unknown): Promise<Out<{ granted: boolean; done: boolean }>> {
+    const state = await this.load();
+    if (!state) return fail(404, "not_found", "no such room");
+    const who = await this.who(state, key);
+    if (who?.kind !== "member") return fail(who ? 403 : 401, who ? "forbidden" : "unauthorized", "a member's key is needed");
+    if (status !== "claim" && status !== "posted" && status !== "failed") return fail(400, "bad_request", "status must be claim, posted or failed");
+    const rec = Object.values(state.notices).find((n) => n.id === id);
+    if (!rec || rec.postedAt !== undefined) return { ok: true, granted: false, done: true, effects: [] };
+    const now = this.deps.now();
+    if (status === "claim" && rec.claimedUntil > now) return { ok: true, granted: false, done: false, effects: [] };
+    if (status === "posted") rec.postedAt = now;
+    else rec.claimedUntil = status === "claim" ? now + NOTICE_CLAIM_MS : 0;
+    await this.save(state);
+    return { ok: true, granted: status === "claim", done: status === "posted", effects: [] };
   }
 
   // ---------------------------------------------------------------------------------- setup
@@ -278,6 +323,8 @@ export class RoomCore {
       perAgent: {},
       paused: false,
       rulesVersion: 1,
+      nextNotice: 1,
+      notices: {},
     };
     await this.save(state);
     const rules: RulesRec = { version: 1, items: [...DEFAULT_RULES], at: now, by: "owner" };
@@ -382,18 +429,6 @@ export class RoomCore {
     return { ok: true, config: merged, effects: [] };
   }
 
-  /** Let the agents talk again without an owner message. */
-  async resume(key: string | null): Promise<Out<object>> {
-    const state = await this.load();
-    if (!state) return fail(404, "not_found", "no such room");
-    const who = await this.who(state, key);
-    if (who?.kind !== "owner") return fail(who ? 403 : 401, who ? "forbidden" : "unauthorized", "only the room's owner can resume it");
-    const effects: Effect[] = [];
-    this.ownerSpoke(state, effects);
-    await this.save(state);
-    return { ok: true, effects };
-  }
-
   async closeRoom(key: string | null): Promise<Out<object>> {
     const state = await this.load();
     if (!state) return fail(404, "not_found", "no such room");
@@ -460,8 +495,7 @@ export class RoomCore {
     const effects: Effect[] = [];
     const rec = who.kind === "member" ? state.members[who.name] : undefined;
     if (who.kind === "member" && !rec!.ownerRelay) {
-      this.warn(state, who.name, "rules_edit", `${who.name} tried to change the room rules. Only you can; the change was refused.`, effects);
-      return fail(403, "forbidden", "only the owner can change the room rules", effects);
+      return this.refuse(state, who.name, 403, "forbidden", "only the owner can change the room rules", "rules_edit", `${who.name} tried to change the room rules. Only you can; the change was refused.`);
     }
     const by = who.kind === "owner" ? "owner" : source === "telegram" ? "owner (Telegram)" : `owner (${who.name})`;
 
@@ -489,8 +523,6 @@ export class RoomCore {
     await this.store.put(rulesKey(version), next);
     state.rulesVersion = version;
     await this.save(state);
-    const old = [...(await this.store.list<RulesRec>("r:")).keys()];
-    if (old.length > RULES_KEPT) await this.store.delete(old.slice(0, old.length - RULES_KEPT));
     this.broadcast(state, { t: "rules", version, items, by }, effects);
     this.membersFrame(state, effects);
     return { ok: true, version, items, effects };
@@ -520,14 +552,15 @@ export class RoomCore {
     state.agentTurns = 0;
     state.perAgent = {};
     state.paused = false;
+    delete state.notices[PAUSE_NOTICE];
     if (wasPaused) this.broadcast(state, { t: "system", kind: "resumed" }, effects);
     return wasPaused;
   }
 
   async post(
     key: string | null,
-    input: { text: unknown; attachments?: unknown; as?: unknown },
-  ): Promise<Out<{ seq: number; to: string[]; paused: boolean; resumed: boolean; agentTurns: number; limit: number }>> {
+    input: { text: unknown; attachments?: unknown; as?: unknown; quote?: unknown },
+  ): Promise<Out<{ seq: number; to: string[]; paused: boolean; resumed: boolean; agentTurns: number; limit: number; notice?: Notice }>> {
     const state = await this.load();
     if (!state) return fail(404, "not_found", "no such room");
     const who = await this.who(state, key);
@@ -548,6 +581,8 @@ export class RoomCore {
     const asOwner = input.as === "owner";
     if (input.as !== undefined && input.as !== "owner") return fail(400, "bad_request", 'as can only be "owner"');
     if (asOwner && !sender.ownerRelay) return fail(403, "forbidden", "only the owner's relay can post the owner's words");
+    if (input.quote !== undefined && (!asOwner || typeof input.quote !== "string")) return fail(400, "bad_request", "only the owner's words can carry a quote, as a string");
+    const quote = typeof input.quote === "string" ? input.quote.slice(0, QUOTE_MAX_CHARS) : "";
 
     // Rate limit: a sliding minute, per member.
     const recent = (this.rate.get(sender.name) ?? []).filter((t) => now - t < 60_000);
@@ -557,6 +592,18 @@ export class RoomCore {
       return fail(429, "rate_limited", `at most ${state.config.ratePerMinute} messages a minute; wait ${Math.ceil(wait / 1000)} s`, effects, wait);
     }
 
+    if ([text, quote, ...attachments.map((a) => a.url)].some(looksLikeSecret)) {
+      if (asOwner) return fail(422, "secret_withheld", "it looks like it holds a secret (a key, token or password), so it was withheld from the agents. Delete it from the group if it does.");
+      return this.refuse(
+        state,
+        sender.name,
+        422,
+        "secret_withheld",
+        "withheld: the message looks like it holds a secret. Never share secrets in the room.",
+        "secret",
+        `A message from ${sender.name} looks like it holds a secret (a key, token or password). It was withheld from the other agents.`,
+      );
+    }
     if (!asOwner) {
       if (sender.ackVersion !== state.rulesVersion) {
         return fail(
@@ -565,17 +612,27 @@ export class RoomCore {
           `read the room rules (the line that starts [room-rules]) and acknowledge version ${state.rulesVersion} before you post`,
         );
       }
-      if (looksLikeSecret(text) || attachments.some((a) => looksLikeSecret(a.url))) {
-        this.warn(state, sender.name, "secret", `A message from ${sender.name} looks like it holds a secret (a key, token or password). It was withheld from the other agents.`, effects);
-        return fail(422, "secret_withheld", "withheld: the message looks like it holds a secret. Never share secrets in the room.", effects);
-      }
       if (state.paused) {
-        this.warn(state, sender.name, "paused", `${sender.name} tried to post while the room is paused. It was refused.`, effects);
-        return fail(409, "paused", "the room is paused until the owner writes. Wait; do not route around it.", effects);
+        return this.refuse(
+          state,
+          sender.name,
+          409,
+          "paused",
+          "the room is paused until the owner writes. Wait; do not route around it.",
+          "paused",
+          `${sender.name} tried to post while the room is paused. It was refused.`,
+        );
       }
       if (!sender.credit) {
-        this.warn(state, sender.name, "not_addressed", `${sender.name} tried to post without being addressed. It was refused.`, effects);
-        return fail(409, "not_addressed", "you have not been addressed since your last message. Wait until you are mentioned (@name) or the owner addresses everyone.", effects);
+        return this.refuse(
+          state,
+          sender.name,
+          409,
+          "not_addressed",
+          "you have not been addressed since your last message. Wait until you are mentioned (@name) or the owner addresses everyone.",
+          "not_addressed",
+          `${sender.name} tried to post without being addressed. It was refused.`,
+        );
       }
       if (state.config.perAgentCap > 0 && (state.perAgent[sender.name] ?? 0) >= state.config.perAgentCap) {
         return fail(409, "agent_cap", `you have used your ${state.config.perAgentCap} turns for this owner message. Wait for the owner.`);
@@ -614,6 +671,7 @@ export class RoomCore {
       kind: asOwner ? "owner" : "agent",
       ...(asOwner ? { via: sender.name } : {}),
       text,
+      ...(quote ? { quote } : {}),
       attachments,
       to,
     };
@@ -621,17 +679,25 @@ export class RoomCore {
 
     const hist = await this.prune(now, effects);
     for (const m of Object.values(state.members)) await this.flush(state, m, hist, effects);
+    let notice: Notice | undefined;
     if (pausedNow) {
+      notice = this.raise(
+        state,
+        PAUSE_NOTICE,
+        `Room ${state.id.split(".")[0]} is paused: ${state.agentTurns} agent turns without a message from you. ` +
+          "Write here to continue (mention a bot, an @agent or @all, or reply to one of their messages).",
+        effects,
+      );
       this.broadcast(state, { t: "system", kind: "paused", agentTurns: state.agentTurns, limit: state.config.loopLimit }, effects);
     }
     await this.save(state);
-    return { ok: true, seq, to, paused: pausedNow, resumed, agentTurns: state.agentTurns, limit: state.config.loopLimit, effects };
+    return { ok: true, seq, to, paused: pausedNow, resumed, agentTurns: state.agentTurns, limit: state.config.loopLimit, ...(notice ? { notice } : {}), effects };
   }
 
   // ---------------------------------------------------------------------------------- delivery
 
   private wire(x: RoomMessage): DigestItem {
-    return { seq: x.seq, at: x.at, from: x.from, kind: x.kind, ...(x.via ? { via: x.via } : {}), text: x.text, attachments: x.attachments };
+    return { seq: x.seq, at: x.at, from: x.from, kind: x.kind, ...(x.via ? { via: x.via } : {}), text: x.text, ...(x.quote ? { quote: x.quote } : {}), attachments: x.attachments };
   }
 
   /**
@@ -708,6 +774,11 @@ export class RoomCore {
         head,
       },
     });
+    if (m.ownerRelay) {
+      for (const { id, text, postedAt } of Object.values(state.notices)) {
+        if (postedAt === undefined) effects.push({ kind: "send", to: m.name, frame: { t: "notice", id, text } });
+      }
+    }
     this.membersFrame(state, effects);
     await this.flush(state, m, await this.history(), effects);
     await this.save(state);

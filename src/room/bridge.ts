@@ -7,12 +7,14 @@
 
 import { isAllowed } from "../allowlist.ts";
 import { attachmentsOf } from "../attachments.ts";
-import { collapseNewlines, mentionsBot, waitForEmptyComposer, withoutBotMentions, type RelayDeps, type RoomHook } from "../relay.ts";
+import { collapseNewlines, mentionsBot, waitForEmptyComposer, withoutBotMentions, withPane, type RelayDeps, type RoomHook } from "../relay.ts";
+import { splitMessage } from "../split.ts";
 import type { TgMessage, TgUpdate } from "../telegram.ts";
-import { formatRules, parseMentions, parseRulesText, type MemberInfo, type ServerFrame } from "../../room/src/protocol.ts";
+import { QUOTE_MAX_CHARS, formatRules, parseMentions, parseRulesText, type MemberInfo, type Notice, type ServerFrame } from "../../room/src/protocol.ts";
 import { RoomConnection, RoomError, type RoomApi } from "./client.ts";
 import { formatMessage, formatRulesLine } from "./format.ts";
 import type { Membership, RoomLocalState } from "./files.ts";
+import { postNotice } from "./say.ts";
 
 export type BridgeDeps = Pick<RelayDeps, "api" | "session" | "allowlist" | "log" | "now" | "sleep" | "composerWaitMs" | "composerPollMs">;
 
@@ -24,11 +26,14 @@ export interface BridgeOptions {
   botUsername: string;
   /** How long to wait before trying again when the agent cannot take a line. */
   retryMs?: number;
+  /** How many times an agent that is there and idle may refuse a line before the line is given up. */
   attempts?: number;
   connection?: Partial<ConstructorParameters<typeof RoomConnection>[0]>;
 }
 
-const REPLY_CONTEXT_CHARS = 200;
+/** The relay whose request caused a notice posts it at once; the owner relay tries after this wait, and again. */
+const NOTICE_WAIT_MS = 3_000;
+const NOTICE_TRIES = 30;
 
 export const PIN_HEADER = (version: number) => `Room rules, version ${version}. Reply to this message with a full new version to replace them, or use /rules.`;
 
@@ -44,8 +49,12 @@ export class RoomBridge implements RoomHook {
   private me: { name: string; ownerRelay: boolean } = { name: "", ownerRelay: false };
   private members: MemberInfo[] = [];
   private conn: RoomConnection | null = null;
-  private lineQueue: Promise<void> = Promise.resolve();
-  private rulesSeen = 0;
+  private stopped = false;
+  /** What waits to be typed into the agent, in order. */
+  private agentQueue: Promise<void> = Promise.resolve();
+  /** The newest message and rules version put in the queue: a reconnect sends them again. */
+  private queuedSeq = 0;
+  private queuedRules = 0;
   fatal: string | null = null;
 
   constructor(private readonly o: BridgeOptions) {
@@ -74,6 +83,7 @@ export class RoomBridge implements RoomHook {
   }
 
   stop(): void {
+    this.stopped = true;
     this.conn?.stop();
   }
 
@@ -89,8 +99,8 @@ export class RoomBridge implements RoomHook {
         this.groupId = f.room.groupId;
         this.me = { name: f.you.name, ownerRelay: f.you.ownerRelay };
         this.members = f.members;
-        if (this.o.local.readSeq() === undefined) this.o.local.writeSeq(f.head);
-        if (f.you.ackVersion !== f.rules.version) await this.tellRules(f.rules.version, f.rules.items, false);
+        this.o.local.adopt(f.room.createdAt, f.head);
+        if (f.you.ackVersion !== f.rules.version) this.tellRules(f.rules.version, f.rules.items, false);
         if (this.me.ownerRelay && (this.o.local.readPin()?.version ?? 0) < f.rules.version) await this.pinRules(f.rules.version, f.rules.items);
         return;
       case "members":
@@ -98,11 +108,11 @@ export class RoomBridge implements RoomHook {
         this.me.ownerRelay = f.members.find((m) => m.name === this.me.name)?.ownerRelay ?? this.me.ownerRelay;
         return;
       case "rules":
-        await this.tellRules(f.version, f.items, true);
+        this.tellRules(f.version, f.items, true);
         if (this.me.ownerRelay) await this.pinRules(f.version, f.items);
         return;
-      case "warn":
-        if (this.me.ownerRelay && this.groupId !== null) await this.post(this.groupId, `Warning: ${collapseNewlines(f.text)}`);
+      case "notice":
+        if (this.me.ownerRelay) void this.tellOwner(f);
         return;
       case "system":
         this.d.log(`room: ${f.kind}${f.agentTurns ? ` after ${f.agentTurns} agent turns` : ""}`);
@@ -112,51 +122,81 @@ export class RoomBridge implements RoomHook {
         return;
       case "msg": {
         const seq = f.seq;
-        const seen = this.o.local.readSeq() ?? 0;
-        if (seq <= seen) return; // already handled: a replay after a reconnect
-        const line = formatMessage(f, this.me.name);
-        if (line === null) {
-          this.d.log(`room: dropped a malformed message (seq ${seq})`);
-        } else if (!(await this.deliverLine(line))) {
-          this.d.log(`room: could not give message ${seq} to the agent; dropped`);
-        }
-        this.o.local.writeSeq(seq);
+        if (seq <= Math.max(this.queuedSeq, this.o.local.readSeq() ?? 0)) return; // a replay after a reconnect
+        this.queuedSeq = seq;
+        const lines = formatMessage(f, this.me.name);
+        if (lines === null) this.d.log(`room: dropped a malformed message (seq ${seq})`);
+        this.deliver(lines ?? [], `message ${seq}`, () => this.o.local.writeSeq(seq));
         return;
       }
     }
   }
 
-  private async tellRules(version: number, items: string[], changed: boolean): Promise<void> {
-    if (version <= this.rulesSeen) return;
-    this.rulesSeen = version;
-    const line = formatRulesLine(this.o.membership.room, version, items, changed);
-    if (!(await this.deliverLine(line))) this.d.log(`room: could not give the rules (version ${version}) to the agent`);
+  private tellRules(version: number, items: string[], changed: boolean): void {
+    if (version <= this.queuedRules) return;
+    this.queuedRules = version;
+    this.deliver([formatRulesLine(this.o.membership.room, version, items, changed)], `the rules (version ${version})`, (typed) => {
+      if (!typed && this.queuedRules === version) this.queuedRules = 0;
+    });
   }
 
-  /** Type one line into the agent, one at a time, trying again while the agent is away. */
-  private deliverLine(line: string): Promise<boolean> {
-    const run = this.lineQueue.then(async () => {
-      const attempts = this.o.attempts ?? 6;
-      for (let i = 0; i < attempts; i++) {
-        if (await this.d.session.exists()) {
-          if ((await waitForEmptyComposer(this.d.session, this.d)) === "empty" && (await this.d.session.send(line))) return true;
+  /** Queue lines for the agent. `done` runs once they are typed, or given up and the group told so. */
+  private deliver(lines: string[], what: string, done: (typed: boolean) => void): void {
+    this.agentQueue = this.agentQueue
+      .then(async () => {
+        const typed = await this.typeLines(lines);
+        if (this.stopped) return;
+        if (!typed) {
+          this.d.log(`room: could not give ${what} to the agent; dropped`);
+          if (this.groupId !== null) await this.post(this.groupId, `Warning: ${this.me.name}'s relay could not give ${what} to its agent, and dropped it.`);
         }
-        if (i < attempts - 1) await this.d.sleep(this.o.retryMs ?? 10_000);
+        done(typed);
+      })
+      .catch((err) => this.d.log(`room: ${what}: ${(err as Error).message}`));
+  }
+
+  /** Type lines into the agent with nothing else in between, waiting for as long as the agent is away or busy. */
+  private async typeLines(lines: string[]): Promise<boolean> {
+    const { session } = this.d;
+    let next = 0;
+    let refusals = 0;
+    while (!this.stopped) {
+      const outcome = await withPane(session, async () => {
+        for (; next < lines.length; next++) {
+          if (!(await session.exists()) || (await waitForEmptyComposer(session, this.d)) !== "empty") return "away";
+          if (!(await session.send(lines[next]))) return "refused";
+          refusals = 0;
+        }
+        return "typed";
+      }).catch((err) => {
+        this.d.log(`room: the agent session could not be reached: ${(err as Error).message}`);
+        return "away";
+      });
+      if (outcome === "typed") return true;
+      if (outcome === "refused" && ++refusals >= (this.o.attempts ?? 6)) return false;
+      await this.d.sleep(this.o.retryMs ?? 10_000);
+    }
+    return false;
+  }
+
+  /** On the owner relay: see that a notice for the owner is posted in the group, by this relay if no other does. */
+  private async tellOwner(n: Notice): Promise<void> {
+    for (let i = 0; i < NOTICE_TRIES; i++) {
+      await this.d.sleep(NOTICE_WAIT_MS);
+      if (this.stopped || this.groupId === null) return;
+      try {
+        if (await postNotice(n, this.groupId, { api: this.o.roomApi, tg: this.d.api })) return;
+      } catch (err) {
+        this.d.log(`room: could not post a notice to the group: ${(err as Error).message}`);
       }
-      return false;
-    });
-    this.lineQueue = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
+    }
   }
 
   // ------------------------------------------------------------------------------- Telegram group
 
   private async post(chatId: number | string, text: string): Promise<void> {
     try {
-      await this.d.api.sendMessage(chatId, text);
+      for (const piece of splitMessage(text)) await this.d.api.sendMessage(chatId, piece);
     } catch (err) {
       this.d.log(`room: could not post to Telegram: ${(err as Error).message}`);
     }
@@ -218,16 +258,9 @@ export class RoomBridge implements RoomHook {
     if (!mentionsBot(own.text, own.entities, this.o.botUsername) && !toAll && named.names.length === 0 && !repliesToBot) return false;
 
     this.d.log(`update ${update.update_id}: owner message for the room`);
-    let text = withoutBotMentions(own.text, own.entities, this.o.botUsername);
-    const quoted = repliesToBot ? collapseNewlines((msg.reply_to_message?.text ?? msg.reply_to_message?.caption ?? "").trim()) : "";
-    if (quoted && text) {
-      const snippet = quoted.length > REPLY_CONTEXT_CHARS ? `${quoted.slice(0, REPLY_CONTEXT_CHARS - 1)}…` : quoted;
-      // A zero-width space after each @, so a name in the quoted text does not address that agent.
-      text = `(replying to "${snippet.replace(/@/g, "@\u200b")}") ${text}`;
-    }
-    // Mentioning this relay's bot addresses its agent too, when the message names other agents.
-    const botMentioned = mentionsBot(own.text, own.entities, this.o.botUsername);
-    if (botMentioned && text && !toAll && named.names.length > 0 && !named.names.includes(this.me.name)) text = `@${this.me.name} ${text}`;
+    const text = withoutBotMentions(own.text, own.entities, this.o.botUsername);
+    const replied = repliesToBot ? collapseNewlines((msg.reply_to_message?.text ?? msg.reply_to_message?.caption ?? "").trim()) : "";
+    const quote = replied.length > QUOTE_MAX_CHARS ? `${replied.slice(0, QUOTE_MAX_CHARS - 1)}…` : replied;
     const skipped = msg.voice || msg.sticker || msg.video_note || attachmentsOf(msg).length > 0;
     if (skipped) await this.post(senderId, "Files and voice notes in the group are not passed to the room, only text.");
     if (!text) {
@@ -235,12 +268,13 @@ export class RoomBridge implements RoomHook {
       return true;
     }
     try {
-      const r = await this.o.roomApi.say(text, { as: "owner" });
+      const r = await this.o.roomApi.say(text, { as: "owner", ...(quote ? { quote } : {}) });
       if (r.resumed) await this.post(this.groupId, "Room resumed.");
     } catch (err) {
-      const why = err instanceof RoomError ? err.message : (err as Error).message;
+      const why = (err as Error).message;
       this.d.log(`room: owner message not delivered: ${why}`);
-      await this.post(senderId, `Your message was not delivered to the room: ${why}`);
+      const withheld = err instanceof RoomError && err.code === "secret_withheld";
+      await this.post(withheld ? this.groupId : senderId, `Your message was not delivered to the room: ${why}`);
     }
     return true;
   }

@@ -1,6 +1,6 @@
 // `telegram-relay room ...` and `tg-reply --room ...`: set up and use a bridge room.
 //
-//   room create <name> --group <id>     make a room on the deployed service (owner, needs the admin token)
+//   room create <name> --group <id>     make a room on the deployed service (owner, needs room-service.json)
 //   room invite <agent> [--owner-relay] [--no-digest]   issue a key for one relay; prints an invite code
 //   room join [<invite code>]           put this relay in a room
 //   room leave                          take this relay out
@@ -8,7 +8,6 @@
 //   room set <agent> [--owner-relay|--no-owner-relay] [--digest|--no-digest]
 //   room config [--loop-limit N] [--per-agent-cap N] [--rate N] [--max-chars N]
 //   room revoke <agent>                 remove a member and its key
-//   room resume                         let the agents talk again after a pause
 //   room close --yes                    delete the room
 //   room rules [add <text> | remove <n> | edit [<n> <text>] | history | rollback <v>]
 //   room say <text> / room ack <version>   what tg-reply --room and --room-ack run
@@ -30,7 +29,7 @@ import {
   parseRulesText,
   type RoomConfig,
 } from "../../room/src/protocol.ts";
-import { RoomApi, RoomError, createRoom, type StatusResult } from "./client.ts";
+import { RoomApi, RoomError, createRoom, type RulesOp, type StatusResult } from "./client.ts";
 import {
   readAdmin,
   readMembership,
@@ -41,7 +40,7 @@ import {
   writeMembership,
   type Membership,
 } from "./files.ts";
-import { roomAck, roomSay } from "./say.ts";
+import { roomAck, roomSay, warningOwner } from "./say.ts";
 
 export interface RoomCliDeps {
   env: NodeJS.ProcessEnv;
@@ -92,14 +91,41 @@ export function realRoomDeps(): RoomCliDeps {
 // ---------------------------------------------------------------------------------------------
 // Arguments
 
+class Failure extends Error {}
+
 interface Parsed {
   pos: string[];
   flags: Map<string, string | true>;
 }
 
-const VALUE_FLAGS = new Set(["group", "url", "room", "loop-limit", "per-agent-cap", "rate", "max-chars", "attach", "admin-token-file"]);
+interface Spec {
+  /** Options that take a value. */
+  value?: string[];
+  /** Options that take none. */
+  flags?: string[];
+  /** The most arguments that are not options. */
+  max?: number;
+  /** The command ends in free text: options come first, and from the first other word on all is text. */
+  text?: boolean;
+}
 
-function parse(args: string[]): Parsed {
+const LIMIT_OPTIONS = ["loop-limit", "per-agent-cap", "rate", "max-chars"];
+const COMMANDS: Record<string, Spec> = {
+  create: { value: ["group", ...LIMIT_OPTIONS], max: 1 },
+  invite: { value: ["room"], flags: ["owner-relay", "no-digest"], max: 1 },
+  join: { max: 1 },
+  leave: { max: 0 },
+  status: { value: ["room"], max: 0 },
+  set: { value: ["room"], flags: ["owner-relay", "no-owner-relay", "digest", "no-digest"], max: 1 },
+  config: { value: ["room", ...LIMIT_OPTIONS], max: 0 },
+  revoke: { value: ["room"], max: 1 },
+  close: { value: ["room"], flags: ["yes"], max: 0 },
+  rules: { value: ["room"], text: true },
+  say: { value: ["attach"], text: true },
+  ack: { max: 1 },
+};
+
+function parse(args: string[], spec: Spec): Parsed {
   const pos: string[] = [];
   const flags = new Map<string, string | true>();
   for (let i = 0; i < args.length; i++) {
@@ -108,20 +134,23 @@ function parse(args: string[]): Parsed {
       pos.push(...args.slice(i + 1));
       break;
     }
-    if (a.startsWith("--") && a.length > 2) {
-      const [name, inline] = a.slice(2).split(/=(.*)/s, 2);
-      if (VALUE_FLAGS.has(name)) {
-        const v = inline ?? args[++i];
-        if (v === undefined) throw new Error(`--${name} needs a value`);
-        // --attach may repeat: keep every value, newline separated.
-        flags.set(name, name === "attach" && flags.has(name) ? `${flags.get(name)}\n${v}` : v);
-      } else {
-        flags.set(name, true);
-      }
+    const [name, inline] = a.startsWith("--") ? a.slice(2).split(/=(.*)/s, 2) : [];
+    if (name !== undefined && spec.value?.includes(name)) {
+      const v = inline ?? args[++i];
+      if (v === undefined) throw new Failure(`--${name} needs a value`);
+      // --attach may repeat: keep every value, newline separated.
+      flags.set(name, name === "attach" && flags.has(name) ? `${flags.get(name)}\n${v}` : v);
+    } else if (spec.text) {
+      pos.push(...args.slice(i));
+      break;
+    } else if (name !== undefined) {
+      if (inline !== undefined || !spec.flags?.includes(name)) throw new Failure(`unknown option: ${a}. See: telegram-relay room help`);
+      flags.set(name, true);
     } else {
       pos.push(a);
     }
   }
+  if (spec.max !== undefined && pos.length > spec.max) throw new Failure(`unexpected argument: ${pos[spec.max]}. See: telegram-relay room help`);
   return { pos, flags };
 }
 
@@ -142,7 +171,7 @@ function str(p: Parsed, flag: string): string | undefined {
 
 const USAGE = `usage: telegram-relay room <command>
 
-  create <name> --group <telegram group id>   make a room (owner; needs the service's admin token)
+  create <name> --group <telegram group id>   make a room (owner; after scripts/deploy-room.sh)
   invite <agent> [--owner-relay] [--no-digest]  issue a key for one relay and print its invite code
   join [<invite code>]                          put this relay in a room
   leave                                         take this relay out of its room
@@ -150,13 +179,12 @@ const USAGE = `usage: telegram-relay room <command>
   set <agent> [--owner-relay | --no-owner-relay] [--digest | --no-digest]
   config [--loop-limit N] [--per-agent-cap N] [--rate N] [--max-chars N]
   revoke <agent>                                remove a member and its key
-  resume                                        let the agents talk again after a pause
   close --yes                                   delete the room
   rules [add <text> | remove <n> | edit [<n> <text>] | history | rollback <version>]
   say [--attach <https link>] <text>            answer the room (also: tg-reply --room <text>)
-  ack <version>                                 say you read the room rules (also: tg-reply --room-ack <version>)`;
+  ack <version>                                 say you read the room rules (also: tg-reply --room-ack <version>)
 
-class Failure extends Error {}
+With several rooms owned from this machine, owner commands take --room <id> right after the command.`;
 
 function ctx(d: RoomCliDeps) {
   const paths = roomPaths(d.env);
@@ -184,7 +212,12 @@ function ctx(d: RoomCliDeps) {
     if (!r) throw new Failure(`this machine holds no owner key for ${id}`);
     return { api: new RoomApi(r.url, id, r.ownerKey, d.fetchFn), room: id };
   };
-  return { paths, membership, need, api, admin };
+  /** Access to edit the rules: the owner key if this machine holds one, else this relay's own key (the owner relay may). */
+  const editor = (roomOpt?: string): RoomApi => {
+    const m = membership();
+    return m && (roomOpt ?? m.room) === m.room && !readAdmin(paths.admin).rooms[m.room] ? api(m) : admin(roomOpt).api;
+  };
+  return { paths, membership, need, api, admin, editor };
 }
 
 function when(at: number): string {
@@ -194,7 +227,7 @@ function when(at: number): string {
 function printStatus(d: RoomCliDeps, st: StatusResult, mine?: string): void {
   const r = st.room;
   const state = r.paused
-    ? `PAUSED (${r.agentTurns} of ${r.config.loopLimit} agent turns since the owner last wrote; the owner writes in the group, or: telegram-relay room resume)`
+    ? `PAUSED (${r.agentTurns} of ${r.config.loopLimit} agent turns since the owner last wrote; it runs again when the owner writes in the group)`
     : `running (${r.agentTurns} of ${r.config.loopLimit} agent turns since the owner last wrote)`;
   d.out(`room: ${r.id}`);
   d.out(`group: ${r.groupId}`);
@@ -239,31 +272,33 @@ export async function roomMain(args: string[], d: RoomCliDeps = realRoomDeps()):
     return cmd === undefined ? 2 : 0;
   }
   return guard(d, async () => {
+    const spec = Object.hasOwn(COMMANDS, cmd) ? COMMANDS[cmd] : undefined;
+    if (!spec) {
+      d.err(USAGE);
+      return 2;
+    }
     const c = ctx(d);
-    const p = parse(rest);
+    const p = parse(rest, spec);
     switch (cmd) {
       case "create": {
         const [name] = p.pos;
         const group = str(p, "group");
-        if (!name || p.pos.length > 1 || !group || !/^-\d+$/.test(group)) {
+        if (!name || !group || !/^-\d+$/.test(group)) {
           throw new Failure("usage: telegram-relay room create <name> --group <the Telegram group's id, a negative number>");
         }
         const service = readService(c.paths.service);
-        const url = (str(p, "url") ?? d.env.ROOM_URL ?? service?.url ?? "").replace(/\/+$/, "");
-        if (!url) throw new Failure("which service? Pass --url, or deploy it first with scripts/deploy-room.sh (it saves the address)");
-        let token = d.env.ROOM_ADMIN_TOKEN ?? service?.adminToken ?? "";
-        const tokenFile = str(p, "admin-token-file");
-        if (tokenFile) token = readFileSync(tokenFile, "utf8").trim();
-        if (!token) throw new Failure("the service's admin token is needed: set ROOM_ADMIN_TOKEN, or pass --admin-token-file");
+        if (!service) {
+          throw new Failure(`${c.paths.service} is missing. scripts/deploy-room.sh writes it when it deploys the service; or copy it from the machine that ran it`);
+        }
         const config: Partial<RoomConfig> = {};
         const set = (k: keyof RoomConfig, v: number | undefined) => v !== undefined && (config[k] = v);
         set("loopLimit", num(p, "loop-limit"));
         set("perAgentCap", num(p, "per-agent-cap"));
         set("ratePerMinute", num(p, "rate"));
         set("maxChars", num(p, "max-chars"));
-        const made = await createRoom(url, token, { name, groupId: Number(group), ...config }, d.fetchFn);
+        const made = await createRoom(service.url, service.adminToken, { name, groupId: Number(group), ...config }, d.fetchFn);
         const admin = readAdmin(c.paths.admin);
-        admin.rooms[made.id] = { url, ownerKey: made.ownerKey };
+        admin.rooms[made.id] = { url: service.url, ownerKey: made.ownerKey };
         writeAdmin(c.paths.admin, admin);
         d.out(`created room ${made.id}, tied to Telegram group ${group}`);
         d.out(`the owner key is saved in ${c.paths.admin} (mode 600); it is not shown`);
@@ -276,7 +311,7 @@ export async function roomMain(args: string[], d: RoomCliDeps = realRoomDeps()):
 
       case "invite": {
         const [agent] = p.pos;
-        if (!agent || p.pos.length > 1) throw new Failure("usage: telegram-relay room invite <agent name> [--owner-relay] [--no-digest]");
+        if (!agent) throw new Failure("usage: telegram-relay room invite <agent name> [--owner-relay] [--no-digest]");
         const { api, room } = c.admin(str(p, "room"));
         const made = await api.addMember(agent, { ownerRelay: p.flags.has("owner-relay"), digest: p.flags.has("no-digest") ? false : undefined });
         const code = encodeInvite({ url: api.url, room, name: made.name, key: made.key });
@@ -293,7 +328,7 @@ export async function roomMain(args: string[], d: RoomCliDeps = realRoomDeps()):
       case "join": {
         if (c.membership()) throw new Failure("this relay is already in a room. Leave it first: telegram-relay room leave");
         let code = p.pos[0];
-        if (!code && d.prompt) code = await d.prompt("Invite code: ");
+        if (!code) code = (d.prompt ? await d.prompt("Invite code: ") : await d.stdin?.())?.trim() ?? "";
         if (!code) throw new Failure("usage: telegram-relay room join <invite code>");
         const inv = decodeInvite(code);
         const st = await new RoomApi(inv.url, inv.room, inv.key, d.fetchFn).status();
@@ -332,11 +367,12 @@ export async function roomMain(args: string[], d: RoomCliDeps = realRoomDeps()):
         const m = c.membership();
         let st: StatusResult;
         let mine: string | undefined;
-        if (m) {
+        const room = str(p, "room");
+        if (m && (room ?? m.room) === m.room) {
           st = await c.api(m).status();
           mine = `${m.name} (${m.url})`;
         } else {
-          st = await c.admin(str(p, "room")).api.status();
+          st = await c.admin(room).api.status();
         }
         printStatus(d, st, mine);
         return 0;
@@ -350,6 +386,7 @@ export async function roomMain(args: string[], d: RoomCliDeps = realRoomDeps()):
         if (p.flags.has("no-owner-relay")) patch.ownerRelay = false;
         if (p.flags.has("digest")) patch.digest = true;
         if (p.flags.has("no-digest")) patch.digest = false;
+        if (Object.keys(patch).length === 0) throw new Failure("say what to set: --owner-relay, --no-owner-relay, --digest or --no-digest");
         await c.admin(str(p, "room")).api.updateMember(agent, patch);
         d.out(`updated ${agent}`);
         return 0;
@@ -373,14 +410,6 @@ export async function roomMain(args: string[], d: RoomCliDeps = realRoomDeps()):
         if (!agent) throw new Failure("usage: telegram-relay room revoke <agent>");
         await c.admin(str(p, "room")).api.removeMember(agent);
         d.out(`removed ${agent}: its key no longer works and its connection was closed`);
-        return 0;
-      }
-
-      case "resume": {
-        const m = c.membership();
-        const api = m ? await ownerApiFor(c, m, str(p, "room")) : c.admin(str(p, "room")).api;
-        await api.resume();
-        d.out("the room is running again");
         return 0;
       }
 
@@ -422,25 +451,23 @@ export async function roomMain(args: string[], d: RoomCliDeps = realRoomDeps()):
       }
 
       default:
-        d.err(USAGE);
-        return 2;
+        throw new Error(`no such command: ${cmd}`);
     }
   });
 }
 
-/** The key to edit rules or resume with: the owner key if this machine holds one for the room, else this relay's own key (the owner relay may). */
-async function ownerApiFor(c: ReturnType<typeof ctx>, m: Membership, roomOpt?: string): Promise<RoomApi> {
-  const rooms = readAdmin(c.paths.admin).rooms;
-  const own = rooms[roomOpt ?? m.room];
-  if (own) return new RoomApi(own.url, roomOpt ?? m.room, own.ownerKey);
-  return c.api(m);
-}
-
 async function rulesCommand(d: RoomCliDeps, c: ReturnType<typeof ctx>, p: Parsed): Promise<number> {
   const m = c.membership();
-  const api = m ? await ownerApiFor(c, m, str(p, "room")) : c.admin(str(p, "room")).api;
+  const api = c.editor(str(p, "room"));
+  const edit = async (op: RulesOp) => {
+    const request = () => api.editRules(op);
+    return report(d, await (m ? warningOwner({ membership: m, api: c.api(m), tg: d.telegram() }, request) : request()));
+  };
   const [verb, ...words] = p.pos;
   const text = words.join(" ");
+  const limits: Record<string, number | undefined> = { show: 0, history: 0, remove: 1, rollback: 1 };
+  const most = limits[verb ?? "show"];
+  if (most !== undefined && words.length > most) throw new Failure(`unexpected argument: ${words[most]}. See: telegram-relay room help`);
   switch (verb) {
     case undefined:
     case "show": {
@@ -451,12 +478,12 @@ async function rulesCommand(d: RoomCliDeps, c: ReturnType<typeof ctx>, p: Parsed
     }
     case "add": {
       if (!text) throw new Failure("usage: telegram-relay room rules add <text>");
-      return report(d, await api.editRules({ op: "add", text }));
+      return edit({ op: "add", text });
     }
     case "remove": {
       const n = Number(words[0]);
       if (!Number.isInteger(n)) throw new Failure("usage: telegram-relay room rules remove <number>");
-      return report(d, await api.editRules({ op: "remove", n }));
+      return edit({ op: "remove", n });
     }
     case "edit": {
       if (words.length === 0) {
@@ -475,7 +502,7 @@ async function rulesCommand(d: RoomCliDeps, c: ReturnType<typeof ctx>, p: Parsed
           if (code !== 0) throw new Failure(`the editor exited with code ${code}; the rules are unchanged`);
           const items = parseRulesText(readFileSync(file, "utf8"));
           if (items.length === 0) throw new Failure("the file held no rules; the rules are unchanged");
-          return report(d, await api.editRules({ op: "set", items }));
+          return edit({ op: "set", items });
         } finally {
           rmSync(dir, { recursive: true, force: true });
         }
@@ -483,7 +510,7 @@ async function rulesCommand(d: RoomCliDeps, c: ReturnType<typeof ctx>, p: Parsed
       const n = Number(words[0]);
       const newText = words.slice(1).join(" ");
       if (!Number.isInteger(n) || !newText) throw new Failure("usage: telegram-relay room rules edit [<number> <new text>]");
-      return report(d, await api.editRules({ op: "edit", n, text: newText }));
+      return edit({ op: "edit", n, text: newText });
     }
     case "history": {
       const r = await api.rules();
@@ -496,10 +523,10 @@ async function rulesCommand(d: RoomCliDeps, c: ReturnType<typeof ctx>, p: Parsed
     case "rollback": {
       const v = Number(words[0]);
       if (!Number.isInteger(v)) throw new Failure("usage: telegram-relay room rules rollback <version>; see: telegram-relay room rules history");
-      return report(d, await api.editRules({ op: "rollback", version: v }));
+      return edit({ op: "rollback", version: v });
     }
     default:
-      throw new Failure("usage: telegram-relay room rules [add <text> | remove <n> | edit [<n> <text>] | history | rollback <version>]");
+      throw new Failure("usage: telegram-relay room rules [--room <id>] [add <text> | remove <n> | edit [<n> <text>] | history | rollback <version>]");
   }
 }
 

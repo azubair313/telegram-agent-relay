@@ -20,6 +20,9 @@ import { dirname, join } from "node:path";
 import { fakeTelegram, OTHER_TOKEN, TOKEN, USER } from "./fixtures/fake-telegram-server.ts";
 import { hostileProject } from "./fixtures/hostile-project.ts";
 import { noTmuxBin } from "./fixtures/no-tmux-bin.ts";
+import { ADMIN_TOKEN, RoomServer } from "./fixtures/room-server.ts";
+import { encodeInvite } from "../room/src/protocol.ts";
+import { createRoom, RoomApi } from "../src/room/client.ts";
 
 const ROOT = join(import.meta.dir, "..");
 
@@ -372,6 +375,52 @@ test("--setup changes an existing target only after a yes, keeping every other l
   } finally {
     tg.stop();
   }
+});
+
+describe("install.sh --setup: the optional bridge room", () => {
+  test("a bad code is asked again; a good one joins the room and restarts the service", async () => {
+    setupShims({ uname: "Linux" });
+    writeExisting();
+    const tg = fakeTelegram();
+    const server = new RoomServer();
+    try {
+      const made = await createRoom(server.url, ADMIN_TOKEN, { name: "bridge", groupId: -1001 });
+      const { key } = await new RoomApi(server.url, made.id, made.ownerKey).addMember("designer");
+      const code = encodeInvite({ url: server.url, room: made.id, name: "designer", key });
+      const r = await runInstall(["--setup"], ["", "", "", "nonsense", code], env(undefined, { TG_API_BASE: tg.url }));
+      expect(r.code).toBe(0);
+      expect(r.err).toContain("Join a bridge room? Paste the invite code or press Enter to skip");
+      expect(r.err).toContain("not an invite code");
+      expect(r.out).toContain("as designer");
+      const file = join(home, ".config", "telegram-relay", "room.json");
+      expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ room: made.id, name: "designer", key });
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(readFileSync(calls, "utf8").split("systemctl --user restart").length - 1).toBe(2);
+      expect(r.out + r.err).not.toContain(key);
+
+      const again = await runInstall(["--setup"], ["", "", ""], env(undefined, { TG_API_BASE: tg.url }));
+      expect(again.code).toBe(0);
+      expect(again.out).toContain("already joined a bridge room");
+    } finally {
+      server.stop();
+      tg.stop();
+    }
+  }, 30_000);
+
+  test("Enter skips it and changes nothing", async () => {
+    setupShims({ uname: "Linux" });
+    writeExisting();
+    const tg = fakeTelegram();
+    try {
+      const r = await runInstall(["--setup"], ["", "", "", ""], env(tg.url));
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("room: skipped");
+      expect(existsSync(join(home, ".config", "telegram-relay", "room.json"))).toBe(false);
+      expect(readFileSync(calls, "utf8").split("systemctl --user restart").length - 1).toBe(1);
+    } finally {
+      tg.stop();
+    }
+  });
 });
 
 describe("install.sh --setup: new install", () => {

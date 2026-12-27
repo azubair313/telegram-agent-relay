@@ -316,13 +316,6 @@ describe("the loop guard", () => {
     expect(st.room).toMatchObject({ paused: false, agentTurns: 1 });
   });
 
-  test("the owner can resume without a message", async () => {
-    await pingPong(30);
-    await h.ok(h.core.resume(h.ownerKey));
-    expect((await h.ok(h.core.status(h.ownerKey))).room.paused).toBe(false);
-    expect((await h.fail(h.core.resume(h.keys.designer))).code).toBe("forbidden");
-  });
-
   test("the limit is configurable", async () => {
     await h.ok(h.core.setConfig(h.ownerKey, { loopLimit: 3 }));
     const { accepted, last } = await pingPong(10);
@@ -424,12 +417,18 @@ describe("the ground rules", () => {
     expect((await h.fail(h.core.editRules(h.ownerKey, { op: "rollback", version: 99 }))).code).toBe("not_found");
   });
 
+  test("version 1 is still there after 40 changes", async () => {
+    for (let i = 0; i < 40; i++) await h.ok(h.core.editRules(h.ownerKey, { op: "set", items: [`Rule ${i}.`] }));
+    expect((await h.ok(h.core.getRules(h.ownerKey))).history).toHaveLength(41);
+    expect((await h.ok(h.core.editRules(h.ownerKey, { op: "rollback", version: 1 }))).items).toEqual([...DEFAULT_RULES]);
+  });
+
   test("only the owner and the owner's own relay may change the rules; others are refused and the owner is warned", async () => {
     h.clear();
     const r = await h.fail(h.core.editRules(h.keys.designer, { op: "add", text: "Designer decides." }));
     expect(r.code).toBe("forbidden");
-    const warn = h.inbox.get("firstmate")!.find((f) => f.t === "warn");
-    expect(warn).toMatchObject({ t: "warn", member: "designer", code: "rules_edit" });
+    expect(r.notice!.text).toBe("Warning: designer tried to change the room rules. Only you can; the change was refused.");
+    expect(h.inbox.get("firstmate")!.find((f) => f.t === "notice")).toEqual({ t: "notice", ...r.notice! });
     expect((await h.ok(h.core.getRules(h.ownerKey))).rules.version).toBe(1);
     // the owner's relay may, and its Telegram edits are marked as such
     await h.ok(h.core.editRules(h.keys.firstmate, { op: "add", text: "From Telegram." }, "telegram"));
@@ -459,11 +458,20 @@ describe("secrets, limits and warnings", () => {
       "-----BEGIN OPENSSH PRIVATE KEY-----",
       "password: hunter2hunter2",
       "API_KEY=abcdef123456",
+      "OPENAI_API_KEY=abcdef123456",
+      "DB_PASSWORD=hunter2hunter2",
+      "DB_PASSWORD_PROD=hunter2hunter2",
+      "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIK7MDENG",
+      "DISCORD_TOKEN=abcdefghijkl",
+      "token: abcdefgh12345678",
+      "sk_live_" + "a1".repeat(12),
+      "postgres://app:s3cret@db.example.com/main",
+      "https://api.telegram.org/bot123456789:ABCdefGHIjklMNOpqrsTUVwxyz0123456789/getMe",
       "tgrk_" + "A".repeat(30),
       "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk",
     ];
     for (const s of secrets) expect(looksLikeSecret(s)).toBe(true);
-    for (const s of ["the password reset flow is done", "see PR #12 and commit 16a8b59", "token budget is 4000", "I set the key in the vault"]) {
+    for (const s of ["the password reset flow is done", "see PR #12 and commit 16a8b59", "token budget is 4000", "the token: refreshing works", "http://localhost:3000/@me", "password-reset: implemented", "I set the key in the vault"]) {
       expect(looksLikeSecret(s)).toBe(false);
     }
   });
@@ -474,10 +482,21 @@ describe("secrets, limits and warnings", () => {
     const r = await h.fail(h.say("designer", "use token ghp_" + "b".repeat(36)));
     expect(r.code).toBe("secret_withheld");
     for (const n of NAMES) expect(h.msgs(n)).toHaveLength(0);
-    expect(h.inbox.get("firstmate")!.find((f) => f.t === "warn")).toMatchObject({ code: "secret", member: "designer" });
+    expect(r.notice!.text).toStartWith("Warning: A message from designer looks like it holds a secret");
+    expect(h.inbox.get("firstmate")!.find((f) => f.t === "notice")).toEqual({ t: "notice", ...r.notice! });
     expect(JSON.stringify([...h.store.map.values()])).not.toContain("ghp_");
     // the agent keeps its turn and can answer without the secret
     await h.ok(h.say("designer", "config is in the vault"));
+  });
+
+  test("the owner's own words are withheld too when they, or what they quote, look like a secret", async () => {
+    for (const post of [{ text: "DB_PASSWORD=hunter2hunter2" }, { text: "use this", quote: "token ghp_" + "b".repeat(36) }]) {
+      h.t += 1000;
+      const r = await h.fail(h.core.post(h.keys.firstmate, { ...post, as: "owner" }));
+      expect(r.code).toBe("secret_withheld");
+    }
+    for (const n of NAMES) expect(h.msgs(n)).toHaveLength(0);
+    expect(JSON.stringify([...h.store.map.values()])).not.toMatch(/hunter2|ghp_/);
   });
 
   test("a message over the size cap is refused", async () => {
@@ -502,11 +521,43 @@ describe("secrets, limits and warnings", () => {
 
   test("a non-addressed post warns the owner", async () => {
     h.clear();
-    await h.fail(h.say("qa", "chiming in"));
-    expect(h.inbox.get("firstmate")!.find((f) => f.t === "warn")).toMatchObject({ code: "not_addressed", member: "qa" });
+    const { notice } = await h.fail(h.say("qa", "chiming in"));
+    expect(notice!.text).toBe("Warning: qa tried to post without being addressed. It was refused.");
+    expect(h.inbox.get("firstmate")!.find((f) => f.t === "notice")).toEqual({ t: "notice", ...notice! });
+    // not posted yet: the next refusal carries the same notice again
+    expect((await h.fail(h.say("qa", "chiming in again"))).notice).toEqual(notice!);
+    await h.ok(h.core.notice(h.keys.qa, notice!.id, "claim"));
+    await h.ok(h.core.notice(h.keys.qa, notice!.id, "posted"));
     h.clear();
-    await h.fail(h.say("qa", "chiming in again")); // within a minute: no second warning
-    expect(h.inbox.get("firstmate")?.some((f) => f.t === "warn") ?? false).toBe(false);
+    expect((await h.fail(h.say("qa", "and again"))).notice).toBeUndefined(); // posted under a minute ago
+    expect(h.inbox.get("firstmate")?.some((f) => f.t === "notice") ?? false).toBe(false);
+    h.t += 61_000;
+    expect((await h.fail(h.say("qa", "and later"))).notice!.id).not.toBe(notice!.id);
+  });
+
+  test("one relay at a time may post a notice, another takes over when it fails or never reports", async () => {
+    const { id } = (await h.fail(h.say("qa", "chiming in"))).notice!;
+    const ask = async (who: string, status: string) => {
+      const { granted, done } = await h.ok(h.core.notice(h.keys[who], id, status));
+      return { granted, done };
+    };
+    expect(await ask("qa", "claim")).toEqual({ granted: true, done: false });
+    expect(await ask("firstmate", "claim")).toEqual({ granted: false, done: false });
+    await ask("qa", "failed");
+    expect(await ask("firstmate", "claim")).toEqual({ granted: true, done: false });
+    h.t += 60_000;
+    expect(await ask("qa", "claim")).toEqual({ granted: true, done: false });
+    await ask("qa", "posted");
+    expect(await ask("firstmate", "claim")).toEqual({ granted: false, done: true });
+    expect((await h.fail(h.core.notice(h.ownerKey, id, "claim"))).code).toBe("forbidden");
+  });
+
+  test("a notice raised while the owner relay is offline reaches it when it connects", async () => {
+    h.onlineSet.delete("firstmate");
+    const { notice } = await h.fail(h.say("qa", "chiming in"));
+    h.clear();
+    await h.connect("firstmate");
+    expect(h.inbox.get("firstmate")!.filter((f) => f.t === "notice")).toEqual([{ t: "notice", ...notice! }]);
   });
 
   test("attachments must be https links, never a Telegram file link, at most five", async () => {
@@ -516,8 +567,8 @@ describe("secrets, limits and warnings", () => {
     expect((await bad([{ url: "https://api.telegram.org/file/bot123:abc/x.jpg" }])).code).toBe("bad_attachment");
     expect((await bad([{ url: "https://user:pw@example.com/a" }])).code).toBe("bad_attachment");
     expect((await bad(Array.from({ length: 6 }, (_, i) => ({ url: `https://example.com/${i}` })))).code).toBe("bad_attachment");
-    await h.ok(h.say("designer", "@backend see this", { attachments: [{ url: "https://example.com/mock.png", name: "mock.png", mime: "image/png" }] }));
-    expect(h.msgs("backend").at(-1)!.attachments).toEqual([{ url: "https://example.com/mock.png", name: "mock.png", mime: "image/png" }]);
+    await h.ok(h.say("designer", "@backend see this", { attachments: [{ url: "https://example.com/mock.png", name: "ignored" }] }));
+    expect(h.msgs("backend").at(-1)!.attachments).toEqual([{ url: "https://example.com/mock.png" }]);
   });
 });
 

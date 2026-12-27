@@ -39,13 +39,13 @@ export const HISTORY_MS = 24 * 60 * 60 * 1000;
 export const DIGEST_MAX_ITEMS = 20;
 export const DIGEST_MAX_CHARS = 6000;
 export const MAX_ATTACHMENTS = 5;
+/** Longest quote carried with an owner message that replies to another message. */
+export const QUOTE_MAX_CHARS = 200;
 export const MAX_REQUEST_BYTES = 64 * 1024;
 
 export interface Attachment {
   /** https link only. Never a Telegram file link, which holds a bot token. */
   url: string;
-  name?: string;
-  mime?: string;
 }
 
 /** What is kept of one message, and sent to the members. */
@@ -58,6 +58,8 @@ export interface RoomMessage {
   /** For kind "owner": the member (the owner relay) that carried it in. */
   via?: string;
   text: string;
+  /** For kind "owner": the message in the group it replies to. Someone else's words, never the owner's. */
+  quote?: string;
   attachments: Attachment[];
   /** Members this message is addressed to: they are expected to answer. Everyone else gets context. */
   to: string[];
@@ -70,7 +72,14 @@ export interface DigestItem {
   kind: "agent" | "owner";
   via?: string;
   text: string;
+  quote?: string;
   attachments: Attachment[];
+}
+
+/** Something the owner must be told in the group. The relays agree through the room on which one posts it. */
+export interface Notice {
+  id: number;
+  text: string;
 }
 
 export interface MemberInfo {
@@ -86,6 +95,8 @@ export interface MemberInfo {
 
 export interface RoomInfo {
   id: string;
+  /** When the room was made: a room closed and made again under the same name has the same id. */
+  createdAt: number;
   groupId: number;
   paused: boolean;
   agentTurns: number;
@@ -111,7 +122,7 @@ export type ServerFrame =
   | { t: "members"; members: MemberInfo[] }
   | { t: "rules"; version: number; items: string[]; by: string }
   | { t: "system"; kind: "paused" | "resumed"; agentTurns?: number; limit?: number }
-  | { t: "warn"; member: string; code: string; text: string }
+  | ({ t: "notice" } & Notice)
   | { t: "error"; code: string; message: string };
 
 type RoomMessageWire = Omit<RoomMessage, "to"> & { to: string[] };
@@ -146,13 +157,17 @@ const SECRET_PATTERNS: RegExp[] = [
   /\bgithub_pat_[A-Za-z0-9_]{30,}/,
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/, // AWS access key id
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/, // Slack
+  /\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/, // Stripe
   /\bAIza[0-9A-Za-z_-]{35}\b/, // Google API key
-  /\b\d{8,10}:[A-Za-z0-9_-]{30,}/, // Telegram bot token
+  /(?<!\d)\d{8,10}:[A-Za-z0-9_-]{30,}/, // Telegram bot token, also in a /bot<token>/ link
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/, // JWT
   /\bBearer\s+[A-Za-z0-9._~+/=-]{30,}/,
   /\btgr[ko]_[A-Za-z0-9_-]{20,}/, // this room's own keys
   /\btgroom1\.[A-Za-z0-9_-]{20,}/, // an invite code holds a key
-  /\b(?:password|passwd|passphrase|secret|api[_-]?key|access[_-]?key|auth[_-]?token|private[_-]?key)\b["']?\s*[:=]\s*["']?[^\s"']{8,}/i,
+  /\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s/@:]*:[^\s/@]+@/i, // a login in a link
+  // A named secret, also inside an environment name such as OPENAI_API_KEY or DB_PASSWORD_PROD.
+  /(?:password|passwd|passphrase|secret|api[_-]?key|access[_-]?key|auth[_-]?token|private[_-]?key)(?:_\w{0,40})?["']?\s*[:=]\s*["']?[^\s"']{8,}/i,
+  /token(?:_\w{0,40})?["']?\s*(?:=\s*["']?|:\s*["']?(?=[^\s"']*\d))[^\s"']{8,}/i,
 ];
 
 /** True when the text looks like it holds a key, token or password. A heuristic: it errs towards withholding. */

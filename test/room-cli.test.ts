@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { decodeInvite } from "../room/src/protocol.ts";
 import { replyRoomMain, roomMain, type RoomCliDeps } from "../src/room/cli.ts";
 import { ADMIN_TOKEN, RoomServer } from "./fixtures/room-server.ts";
@@ -20,9 +20,9 @@ let err: string[];
 let tg: FakeApi | null;
 let editorScript: string | null;
 
-function deps(env: Record<string, string> = {}, who = "owner"): RoomCliDeps {
+function deps(who = "owner"): RoomCliDeps {
   return {
-    env: { HOME: join(home, who), TG_ROOM_FILE: join(home, who, "room.json"), ...env },
+    env: { HOME: join(home, who) },
     fetchFn: fetch,
     out: (l) => out.push(l),
     err: (l) => err.push(l),
@@ -36,7 +36,13 @@ function deps(env: Record<string, string> = {}, who = "owner"): RoomCliDeps {
   };
 }
 
-const run = (args: string[], who = "owner", env: Record<string, string> = {}) => roomMain(args, deps(env, who));
+const run = (args: string[], who = "owner") => roomMain(args, deps(who));
+const file = (who: string, name: string) => join(home, who, ".config", "telegram-relay", name);
+/** What scripts/deploy-room.sh leaves on the owner's machine. */
+function deployed(adminToken = ADMIN_TOKEN) {
+  mkdirSync(dirname(file("owner", "x")), { recursive: true });
+  writeFileSync(file("owner", "room-service.json"), JSON.stringify({ url: server.url, worker: "telegram-relay-room", adminToken }));
+}
 const text = () => [...out, ...err].join("\n");
 
 beforeEach(() => {
@@ -54,7 +60,8 @@ afterEach(() => {
 
 /** Create a room and issue an invite for each name; returns the invite codes. */
 async function setup(names: string[] = ["firstmate", "designer"]): Promise<Record<string, string>> {
-  expect(await run(["create", "bridge", "--group", GROUP, "--url", server.url], "owner", { ROOM_ADMIN_TOKEN: ADMIN_TOKEN })).toBe(0);
+  deployed();
+  expect(await run(["create", "bridge", "--group", GROUP])).toBe(0);
   const codes: Record<string, string> = {};
   for (const [i, n] of names.entries()) {
     out = [];
@@ -68,33 +75,29 @@ async function setup(names: string[] = ["firstmate", "designer"]): Promise<Recor
 
 describe("create, invite, join", () => {
   test("create makes a signed room, saves the owner key privately and does not print it", async () => {
-    expect(await run(["create", "bridge", "--group", GROUP, "--url", server.url, "--loop-limit", "8"], "owner", { ROOM_ADMIN_TOKEN: ADMIN_TOKEN })).toBe(0);
-    const file = join(home, "owner", "room-admin.json");
-    const doc = JSON.parse(readFileSync(file, "utf8")) as { rooms: Record<string, { url: string; ownerKey: string }> };
+    deployed();
+    expect(await run(["create", "bridge", "--group", GROUP, "--loop-limit", "8"])).toBe(0);
+    const saved = file("owner", "room-admin.json");
+    const doc = JSON.parse(readFileSync(saved, "utf8")) as { rooms: Record<string, { url: string; ownerKey: string }> };
     const [id, r] = Object.entries(doc.rooms)[0];
     expect(id).toMatch(/^bridge\.[0-9a-f]{16}$/);
     expect(r.ownerKey).toMatch(/^tgro_/);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(statSync(saved).mode & 0o777).toBe(0o600);
     expect(text()).not.toContain(r.ownerKey);
     expect(text()).toContain("8 agent turns");
   });
 
-  test("create needs the admin token and a group id", async () => {
-    expect(await run(["create", "bridge", "--group", GROUP, "--url", server.url])).toBe(1);
-    expect(text()).toContain("admin token");
+  test("create needs the deploy script's file, the right admin token and a group id", async () => {
+    expect(await run(["create", "bridge", "--group", GROUP])).toBe(1);
+    expect(text()).toContain("scripts/deploy-room.sh");
+    deployed();
     out = []; err = [];
-    expect(await run(["create", "bridge", "--url", server.url], "owner", { ROOM_ADMIN_TOKEN: ADMIN_TOKEN })).toBe(1);
+    expect(await run(["create", "bridge"])).toBe(1);
     expect(text()).toContain("--group");
+    deployed("wrong");
     out = []; err = [];
-    expect(await run(["create", "bridge", "--group", GROUP, "--url", server.url], "owner", { ROOM_ADMIN_TOKEN: "wrong" })).toBe(1);
+    expect(await run(["create", "bridge", "--group", GROUP])).toBe(1);
     expect(text()).toContain("admin token is needed");
-  });
-
-  test("create reads the address and token the deploy script saved", async () => {
-    const dir = join(home, "owner");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "room-service.json"), JSON.stringify({ url: server.url, adminToken: ADMIN_TOKEN }));
-    expect(await run(["create", "saved", "--group", GROUP])).toBe(0);
   });
 
   test("invite prints a code that holds the key, once, with a warning; join uses it", async () => {
@@ -103,9 +106,9 @@ describe("create, invite, join", () => {
     expect(inv.name).toBe("designer");
     expect(inv.key).toMatch(/^tgrk_/);
     expect(await run(["join", codes.designer], "designer")).toBe(0);
-    const file = join(home, "designer", "room.json");
-    expect(statSync(file).mode & 0o777).toBe(0o600);
-    const m = JSON.parse(readFileSync(file, "utf8"));
+    const saved = file("designer", "room.json");
+    expect(statSync(saved).mode & 0o777).toBe(0o600);
+    const m = JSON.parse(readFileSync(saved, "utf8"));
     expect(m).toMatchObject({ name: "designer", room: inv.room, groupId: Number(GROUP), key: inv.key });
     expect(text()).not.toContain(inv.key);
     expect(text()).toContain("Add this relay's bot to that Telegram group");
@@ -136,7 +139,7 @@ describe("create, invite, join", () => {
     await run(["revoke", "designer"]);
     out = []; err = [];
     expect(await run(["join", codes.designer], "designer")).toBe(1);
-    expect(existsSync(join(home, "designer", "room.json"))).toBe(false);
+    expect(existsSync(file("designer", "room.json"))).toBe(false);
   });
 });
 
@@ -162,7 +165,7 @@ describe("in a room", () => {
     await run(["join", codes.firstmate], "firstmate");
     await run(["join", codes.designer], "designer");
     // not acknowledged, not addressed
-    const d = deps({}, "designer");
+    const d = deps("designer");
     expect(await replyRoomMain(["--room", "hello"], d)).toBe(1);
     expect(text()).toContain("acknowledge version 1");
     expect(tg!.sent).toHaveLength(0);
@@ -176,16 +179,36 @@ describe("in a room", () => {
     const { RoomApi } = await import("../src/room/client.ts");
     await new RoomApi(fm.url, fm.room, fm.key).say("@designer go", { as: "owner" });
     out = []; err = [];
+    expect(tg!.sent.splice(0)).toEqual([{ chatId: Number(GROUP), text: "Warning: designer tried to post without being addressed. It was refused." }]);
     expect(await replyRoomMain(["--room", "@firstmate", "on", "it"], d)).toBe(0);
     expect(text()).toContain("sent to the room to @firstmate; mirrored to the Telegram group");
     expect(tg!.sent).toEqual([{ chatId: Number(GROUP), text: "[designer] @firstmate on it" }]);
   });
 
-  test("say with a link attaches it; a wrong version for ack is refused", async () => {
+  test("say posts words that start with -- as they are, and takes --attach only before the text", async () => {
+    const codes = await setup();
+    await run(["join", codes.designer], "designer");
+    const d = deps("designer");
+    await replyRoomMain(["--room-ack", "1"], d);
+    const fm = decodeInvite(codes.firstmate);
+    const { RoomApi } = await import("../src/room/client.ts");
+    const owner = new RoomApi(fm.url, fm.room, fm.key);
+    for (const [args, posted] of [
+      [["run", "bun", "test", "--bail", "now"], "run bun test --bail now"],
+      [["--force was used, @firstmate check"], "--force was used, @firstmate check"],
+      [["--attach", "https://example.com/a", "see", "--attach"], "see --attach\nattachment: https://example.com/a"],
+    ] as const) {
+      await owner.say("@designer go", { as: "owner" });
+      expect(await replyRoomMain(["--room", ...args], d)).toBe(0);
+      expect(tg!.sent.at(-1)!.text).toBe(`[designer] ${posted}`);
+    }
+  });
+
+  test("a wrong version for ack is refused", async () => {
     const codes = await setup();
     await run(["join", codes.firstmate], "firstmate");
     await run(["join", codes.designer], "designer");
-    const d = deps({}, "designer");
+    const d = deps("designer");
     expect(await replyRoomMain(["--room-ack", "7"], d)).toBe(1);
     expect(text()).toContain("current rules are version 1");
     expect(await roomMain(["ack"], d)).toBe(1);
@@ -196,7 +219,7 @@ describe("in a room", () => {
     await run(["join", codes.designer], "designer");
     out = [];
     expect(await run(["leave"], "designer")).toBe(0);
-    expect(existsSync(join(home, "designer", "room.json"))).toBe(false);
+    expect(existsSync(file("designer", "room.json"))).toBe(false);
     expect(text()).toContain("left room");
     out = [];
     await run(["status"], "owner");
@@ -211,7 +234,7 @@ describe("in a room", () => {
 });
 
 describe("owner commands", () => {
-  test("set, config, revoke, resume", async () => {
+  test("set, config, revoke", async () => {
     const codes = await setup();
     await run(["join", codes.designer], "designer");
     expect(await run(["set", "designer", "--no-digest"])).toBe(0);
@@ -223,7 +246,6 @@ describe("owner commands", () => {
     expect(text()).toContain("context live");
     expect(text()).toContain("7 messages a minute");
     expect(await run(["config", "--loop-limit", "0"])).toBe(1);
-    expect(await run(["resume"])).toBe(0);
     expect(await run(["revoke", "designer"])).toBe(0);
     out = []; err = [];
     expect(await run(["status"], "designer")).toBe(1);
@@ -234,8 +256,22 @@ describe("owner commands", () => {
     expect(await run(["close"])).toBe(1);
     expect(text()).toContain("--yes");
     expect(await run(["close", "--yes"])).toBe(0);
-    const doc = JSON.parse(readFileSync(join(home, "owner", "room-admin.json"), "utf8"));
+    const doc = JSON.parse(readFileSync(file("owner", "room-admin.json"), "utf8"));
     expect(doc.rooms).toEqual({});
+  });
+
+  test("an unknown option or a stray argument is refused, and nothing is changed", async () => {
+    const codes = await setup();
+    for (const args of [["invite", "qa", "--owner-realy"], ["set", "designer", "--no-digset"], ["set", "designer"], ["revoke", "firstmate", "designer"], ["close", "--yes=no"]]) {
+      err = [];
+      expect(await run(args)).toBe(1);
+      expect(err).toHaveLength(1);
+    }
+    expect(codes.qa).toBeUndefined();
+    out = [];
+    await run(["status"]);
+    expect(text()).toContain("members (2):");
+    expect(text()).not.toContain("context live");
   });
 
   test("a member's key cannot do owner things", async () => {
@@ -268,6 +304,16 @@ describe("rules from the command line", () => {
     expect(await run(["rules", "remove", "99"])).toBe(1);
   });
 
+  test("words that start with -- are part of the rule", async () => {
+    await setup();
+    expect(await run(["rules", "add", "--no-verify", "is", "banned;", "never", "--force", "a", "push"])).toBe(0);
+    expect(await run(["rules", "edit", "1", "Never", "use", "--no-verify", "now."])).toBe(0);
+    out = [];
+    await run(["rules"]);
+    expect(text()).toContain("11. --no-verify is banned; never --force a push");
+    expect(text()).toContain("1. Never use --no-verify now.");
+  });
+
   test("edit opens the rules in the editor, saves what was written, and cancels on an empty file", async () => {
     await setup();
     editorScript = "# a comment\n1. First rule.\n2. Second rule\n   that wraps.\n";
@@ -293,6 +339,7 @@ describe("rules from the command line", () => {
     expect(await run(["rules", "add", "mine"], "designer")).toBe(1);
     expect(text()).toContain("only the owner");
     // the owner's own relay can, with no owner key on its machine
+    expect(tg!.sent).toEqual([{ chatId: Number(GROUP), text: "Warning: designer tried to change the room rules. Only you can; the change was refused." }]);
     await run(["join", codes.firstmate], "firstmate");
     out = []; err = [];
     expect(await run(["rules", "add", "from the owner relay"], "firstmate")).toBe(0);

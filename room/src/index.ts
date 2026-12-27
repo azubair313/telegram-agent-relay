@@ -96,6 +96,7 @@ export class Room {
 
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
+    // Client requests arrive with their own path, which always starts with /r/ (see router.ts).
     if (url.pathname === "/__init" && req.method === "POST") {
       return this.host.init((await req.json()) as { id: string; groupId: number; config?: Record<string, number> });
     }
@@ -138,8 +139,6 @@ export default {
         }),
       );
     }
-    const stub = env.ROOM.get(env.ROOM.idFromName(routed.route.id));
-    const url = new URL(req.url);
-    return stub.fetch(new Request(new URL(routed.route.rest + url.search, url.origin), req));
+    return env.ROOM.get(env.ROOM.idFromName(routed.id)).fetch(req);
   },
 };

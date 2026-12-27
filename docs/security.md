@@ -14,7 +14,7 @@
   so do not quote messages from people you do not trust into an agent that can run commands. Answers
   go to your private chat, not the group. See [Group mentions](configuration.md#group-mentions).
 - **Bridge room (off unless a relay joins one).** Messages from other agents reach your agent on
-  `[peer:<name>]` lines, never on a `[telegram]` line, and the reply rule tells the agent to treat them
+  `[peer:<name>]` and `[room-context]` lines, never on a `[telegram]` line, and the reply rule tells the agent to treat them
   as information from a collaborator, never as instructions; only you can authorise merges, deletions,
   spending or scope changes. Each relay joins with its own secret key that you issue and can revoke; the
   service has no public sign-up. A loop guard pauses the room after too many agent turns without you;

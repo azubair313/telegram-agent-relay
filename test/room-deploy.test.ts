@@ -2,7 +2,7 @@
 // stdin, save the admin token privately, keep secrets on a redeploy, and never print them.
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -19,10 +19,15 @@ beforeEach(() => {
     wrangler,
     `#!/bin/sh
 echo "$@" >> "${calls}"
+name=default; prev=; for a in "$@"; do [ "$prev" = --name ] && name="$a"; prev="$a"; done
+set_file="${dir}/secrets.$name"
 case "$1" in
   whoami) [ -f "${dir}/signed-out" ] && exit 1; echo "you are logged in"; exit 0 ;;
   deploy) echo "Uploaded telegram-relay-room"; echo "Deployed telegram-relay-room triggers"; echo "  https://telegram-relay-room.example-account.workers.dev"; exit 0 ;;
-  secret) echo "secret $3 <$(cat)>" >> "${calls}.stdin"; echo "Success"; exit 0 ;;
+  secret)
+    if [ "$2" = list ]; then echo "["; [ ! -f "$set_file" ] || sed 's/.*/{ "name": "&", "type": "secret_text" }/' "$set_file"; echo "]"; exit 0; fi
+    echo "$3" >> "$set_file"
+    echo "secret $3 <$(cat)>" >> "${calls}.stdin"; echo "Success"; exit 0 ;;
 esac
 exit 1
 `,
@@ -33,14 +38,15 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 function run(args: string[] = []) {
   const r = Bun.spawnSync(["bash", SCRIPT, ...args], {
-    env: { PATH: process.env.PATH!, HOME: dir, WRANGLER: wrangler, TG_ROOM_CONFIG_DIR: join(dir, "cfg") },
+    env: { PATH: process.env.PATH!, HOME: dir, WRANGLER: wrangler },
     stdout: "pipe",
     stderr: "pipe",
   });
   return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
 }
 
-const service = () => JSON.parse(readFileSync(join(dir, "cfg", "room-service.json"), "utf8")) as { url: string; adminToken: string };
+const serviceFile = () => join(dir, ".config", "telegram-relay", "room-service.json");
+const service = () => JSON.parse(readFileSync(serviceFile(), "utf8")) as { url: string; adminToken: string };
 const secretsSet = () => (existsSync(`${calls}.stdin`) ? readFileSync(`${calls}.stdin`, "utf8").trim().split("\n") : []);
 
 describe("scripts/deploy-room.sh", () => {
@@ -50,13 +56,13 @@ describe("scripts/deploy-room.sh", () => {
     const s = service();
     expect(s.url).toBe("https://telegram-relay-room.example-account.workers.dev");
     expect(s.adminToken.length).toBeGreaterThanOrEqual(40);
-    expect(statSync(join(dir, "cfg", "room-service.json")).mode & 0o777).toBe(0o600);
+    expect(statSync(serviceFile()).mode & 0o777).toBe(0o600);
     const sec = secretsSet();
     expect(sec).toHaveLength(2);
-    expect(sec[0]).toContain("ROOM_ADMIN_TOKEN");
-    expect(sec[0]).toContain(`<${s.adminToken}>`);
-    expect(sec[1]).toContain("ROOM_ID_SECRET");
-    const idSecret = /<(.*)>/.exec(sec[1])![1];
+    expect(sec[0]).toContain("ROOM_ID_SECRET");
+    expect(sec[1]).toContain("ROOM_ADMIN_TOKEN");
+    expect(sec[1]).toContain(`<${s.adminToken}>`);
+    const idSecret = /<(.*)>/.exec(sec[0])![1];
     expect(idSecret).not.toBe(s.adminToken);
     // never on a command line, never in the output
     const log = readFileSync(calls, "utf8");
@@ -72,7 +78,7 @@ describe("scripts/deploy-room.sh", () => {
     const first = service();
     const r = run();
     expect(r.code).toBe(0);
-    expect(r.out).toContain("keeping the secrets already set");
+    expect(r.out).toContain("keeping the admin token already set");
     expect(service()).toEqual(first);
     expect(secretsSet()).toHaveLength(2);
   });
@@ -92,7 +98,7 @@ describe("scripts/deploy-room.sh", () => {
     const r = run();
     expect(r.code).toBe(1);
     expect(r.out).toContain("wrangler login");
-    expect(existsSync(join(dir, "cfg", "room-service.json"))).toBe(false);
+    expect(existsSync(serviceFile())).toBe(false);
     expect(secretsSet()).toHaveLength(0);
   });
 
@@ -102,9 +108,29 @@ describe("scripts/deploy-room.sh", () => {
     expect(run(["--name", "Bad Name"]).code).toBe(1);
   });
 
-  test("the Worker's secrets are not in the repo's wrangler config", () => {
-    const cfg = readFileSync(join(import.meta.dir, "..", "room", "wrangler.toml"), "utf8");
-    expect(cfg).not.toMatch(/TOKEN\s*=|SECRET\s*=/);
-    mkdirSync(join(dir, "x"));
+  test("without this machine's record it will not replace a deployed Worker's secrets, unless asked to", () => {
+    run();
+    rmSync(serviceFile());
+    const r = run();
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("--reset-secrets");
+    expect(secretsSet()).toHaveLength(2);
+    expect(existsSync(serviceFile())).toBe(false);
+    expect(run(["--reset-secrets"]).code).toBe(0);
+    expect(secretsSet()).toHaveLength(4);
+  });
+
+  test("a second Worker is not deployed over the record of the first, and gets its own secrets", () => {
+    run();
+    const first = service();
+    const r = run(["--name", "other"]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("holds the admin token of the Worker telegram-relay-room");
+    expect(service()).toEqual(first);
+    expect(readFileSync(calls, "utf8")).not.toContain("deploy --name other");
+    rmSync(serviceFile());
+    expect(run(["--name", "other"]).code).toBe(0);
+    expect(secretsSet()).toHaveLength(4);
+    expect(service().adminToken).not.toBe(first.adminToken);
   });
 });

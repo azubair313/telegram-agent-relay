@@ -82,6 +82,8 @@ The guided setup runs in user space, with no sudo unless you agree to install tm
    to your Telegram chat.
 8. Offers to add the reply rule ([`docs/agents-md-snippet.md`](agents-md-snippet.md)) to the
    agent's `CLAUDE.md` or `AGENTS.md`. It appends only after you say yes, and never twice.
+9. Asks "Join a bridge room?" Paste an invite code to join one, or press Enter to skip; skipping
+   changes nothing. See [Bridge room](bridge-room.md).
 
 You can run `telegram-relay setup` again at any time; it keeps what is already set unless you change
 it. The executable keeps the setup's files (service templates, the reply rule and helper scripts) in
