@@ -82,6 +82,8 @@ The guided setup runs in user space, with no sudo unless you agree to install tm
    to your Telegram chat.
 8. Offers to add the reply rule ([`docs/agents-md-snippet.md`](agents-md-snippet.md)) to the
    agent's `CLAUDE.md` or `AGENTS.md`. It appends only after you say yes, and never twice.
+9. Asks "Join a bridge room?" Paste an invite code to join one, or press Enter to skip; skipping
+   changes nothing. See [Bridge room](bridge-room.md).
 
 You can run `telegram-relay setup` again at any time; it keeps what is already set unless you change
 it. The executable keeps the setup's files (service templates, the reply rule and helper scripts) in
@@ -147,7 +149,8 @@ service (systemd `--user` or launchd) if it is running. It prints the old and th
 service is installed, it says so. Running it again on the latest release changes nothing.
 If it cannot tell whether the service is running, or cannot restart it, it prints the command to run.
 It does not touch the reply rule in your `AGENTS.md` or `CLAUDE.md`: if you use group mentions, see
-[Group mentions](configuration.md#group-mentions) for the paragraph to add.
+[Group mentions](configuration.md#group-mentions) for the paragraph to add, and if you join a bridge
+room, see [Join](bridge-room.md#3-join-each-relay).
 
 A source install (a clone run with Bun) has no executable to replace, and says so: update it with
 `git pull`, then `./install.sh --now`. To install an older release, run the installer with

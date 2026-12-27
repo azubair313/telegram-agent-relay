@@ -30,6 +30,9 @@ import { dirname, join } from "node:path";
 import { fakeTelegram, TOKEN, USER } from "./fixtures/fake-telegram-server.ts";
 import { hostileProject } from "./fixtures/hostile-project.ts";
 import { noTmuxBin } from "./fixtures/no-tmux-bin.ts";
+import { ADMIN_TOKEN, RoomServer } from "./fixtures/room-server.ts";
+import { encodeInvite } from "../room/src/protocol.ts";
+import { createRoom, RoomApi } from "../src/room/client.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const TARGET = `${process.platform}-${process.arch}`;
@@ -299,10 +302,14 @@ esac`,
     writeFileSync(join(channel, "access.json"), `{"allowFrom": ["${USER}"]}\n`);
     const tg = fakeTelegram();
     const noTmux = noTmuxBin();
+    const rooms = new RoomServer();
     try {
       const env = { HOME: home, PATH: `${shims}:${noTmux}`, TMUX_PANE: "%1", TG_API_BASE: tg.url };
-      // Keep the token; yes, install tmux; Enter takes the launcher; Enter skips the reply rule.
-      const r = await run([binary, "setup"], ["", "y", "", ""], env);
+      // Keep the token; yes, install tmux; Enter takes the launcher; Enter skips the reply rule; join a room.
+      const made = await createRoom(rooms.url, ADMIN_TOKEN, { name: "bridge", groupId: -1001 });
+      const { key } = await new RoomApi(rooms.url, made.id, made.ownerKey).addMember("designer");
+      const code = encodeInvite({ url: rooms.url, room: made.id, name: "designer", key });
+      const r = await run([binary, "setup"], ["", "y", "", "", code], env);
       expect(r.err).not.toContain("bun must not run");
       expect(r.code).toBe(0);
       expect(r.out).toContain("sudo apt-get update && sudo apt-get install -y tmux (as administrator, through sudo");
@@ -315,9 +322,11 @@ esac`,
       expect(tg.sent).toEqual([
         { chat_id: USER, text: "Relay connected. Messages you send here now go to the agent you start with tgrelay." },
       ]);
+      expect(JSON.parse(readFileSync(join(home, ".config", "telegram-relay", "room.json"), "utf8"))).toMatchObject({ room: made.id, name: "designer" });
       expect(r.out).toContain("Start your agent with tgrelay, for example: tgrelay claude");
       expect(r.out + r.err).not.toContain(TOKEN);
     } finally {
+      rooms.stop();
       tg.stop();
       rmSync(noTmux, { recursive: true, force: true });
     }

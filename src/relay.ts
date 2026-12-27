@@ -53,6 +53,14 @@ export interface RelayDeps {
    * when its id is listed here and the message is the allowlisted owner's mention of the bot.
    */
   groups?: GroupSettings;
+  /** The bridge room, when this relay is in one. Absent: every path below is as it was without rooms. */
+  room?: RoomHook;
+}
+
+/** What the relay asks of the bridge room (src/room/bridge.ts). */
+export interface RoomHook {
+  /** True when the message was the room's business and nothing more should be done with it. */
+  handleGroupMessage(update: TgUpdate, msg: TgMessage): Promise<boolean>;
 }
 
 export interface GroupSettings {
@@ -94,6 +102,15 @@ export async function waitForEmptyComposer(
     if (d.now() - start >= d.composerWaitMs) return "timeout";
     await d.sleep(d.composerPollMs);
   }
+}
+
+const paneQueues = new WeakMap<PrimarySession, Promise<unknown>>();
+
+/** Run fn when no one else is typing into this session. Everything that types into the agent goes through here. */
+export function withPane<T>(session: PrimarySession, fn: () => Promise<T>): Promise<T> {
+  const run = (paneQueues.get(session) ?? Promise.resolve()).then(fn);
+  paneQueues.set(session, run.catch(() => undefined));
+  return run;
 }
 
 async function say(d: RelayDeps, chatId: number, text: string): Promise<void> {
@@ -174,11 +191,14 @@ async function inject(d: RelayDeps, update: TgUpdate, chatId: number, line: stri
  * are queued instead, so they stay in order. True when every line was injected or queued.
  */
 async function deliver(d: RelayDeps, update: TgUpdate, chatId: number, lines: string[]): Promise<boolean> {
-  for (const [i, line] of lines.entries()) {
-    const why = await inject(d, update, chatId, line);
-    if (why !== null) return queueInstead(d, update, chatId, lines, i, why);
-  }
-  return true;
+  const stopped = await withPane(d.session, async () => {
+    for (const [i, line] of lines.entries()) {
+      const why = await inject(d, update, chatId, line);
+      if (why !== null) return { i, why };
+    }
+    return null;
+  });
+  return stopped === null || queueInstead(d, update, chatId, lines, stopped.i, stopped.why);
 }
 
 /**
@@ -299,7 +319,7 @@ export function mentionsBot(text: string, entities: TgEntity[] | undefined, botU
 }
 
 /** The text on one line with every mention of the bot removed, so the agent gets what the owner asked. */
-function withoutBotMentions(text: string, entities: TgEntity[] | undefined, botUsername: string): string {
+export function withoutBotMentions(text: string, entities: TgEntity[] | undefined, botUsername: string): string {
   const spans = (entities ?? [])
     .filter((e) => mentionsBot(text, [e], botUsername))
     .sort((a, b) => b.offset - a.offset);
@@ -407,14 +427,16 @@ async function handleGroupMessage(update: TgUpdate, msg: TgMessage, groups: Grou
 }
 
 /**
- * Handle one Telegram update. Private chats: the allowlisted user only. Groups: dropped unless
- * listed in the group settings (see handleGroupMessage). Anything else is dropped silently.
+ * Handle one Telegram update. Private chats: the allowlisted user only. Groups: dropped unless the
+ * bridge room takes the message (see RoomHook) or the group is listed in the group settings (see
+ * handleGroupMessage). Anything else is dropped silently.
  */
 export async function handleUpdate(update: TgUpdate, d: RelayDeps): Promise<void> {
   const msg = update.message;
   if (!msg) return;
 
   const senderId = msg.from?.id;
+  if (d.room && (msg.chat.type === "group" || msg.chat.type === "supergroup") && (await d.room.handleGroupMessage(update, msg))) return;
   if ((msg.chat.type === "group" || msg.chat.type === "supergroup") && d.groups?.ids.has(msg.chat.id)) {
     await handleGroupMessage(update, msg, d.groups, d);
     return;

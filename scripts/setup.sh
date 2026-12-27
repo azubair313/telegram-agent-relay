@@ -6,7 +6,7 @@
 #                 (macOS: only the config template; --now installs the service)
 #   --now         install the service and start it now
 #   --setup       guided setup: tmux, bot token, agent (launcher or pane), pairing, start, test
-#                 message
+#                 message, and optionally joining a bridge room
 #
 # Two ways to run it, with the same steps:
 #   - from a clone: ./install.sh [--now|--setup], which runs this script with Bun and src/.
@@ -137,6 +137,15 @@ relay_reply() {
     "$RELAY_BIN" reply "$@"
   else
     "$PROJECT_DIR/bin/tg-reply" "$@"
+  fi
+}
+
+# telegram-relay room: the binary's command, or src/cli.ts from a clone.
+relay_room() {
+  if [ -n "$RELAY_BIN" ]; then
+    "$RELAY_BIN" room "$@"
+  else
+    ( cd "$PROJECT_DIR" && "$BUN" run --no-env-file src/cli.ts room "$@" )
   fi
 }
 
@@ -781,6 +790,33 @@ elif yes_no "Append $SNIPPET to $doc?" n && append_rule "$doc"; then
   echo "rule: appended to $doc"
 else
   echo "rule: skipped. Copy $SNIPPET into the agent's CLAUDE.md or AGENTS.md yourself."
+fi
+
+# 9. Optional: a bridge room. The code holds a secret key, so it is read hidden and passed on stdin.
+echo
+if [ -e "$CONFIG_DIR/room.json" ]; then
+  echo "room: this relay already joined a bridge room; see telegram-relay room status"
+else
+  while :; do
+    printf 'Join a bridge room? Paste the invite code or press Enter to skip (hidden as you type): ' >&2
+    IFS= read -rs ROOM_CODE || true
+    echo >&2
+    if [ -z "$ROOM_CODE" ]; then
+      echo "room: skipped"
+      break
+    fi
+    if printf '%s\n' "$ROOM_CODE" | relay_room join; then
+      if [ "$SERVICE_KIND" != none ]; then
+        if start_service; then
+          echo "service: restarted, so the relay connects to the room"
+        else
+          echo "service: did not restart; restart it so the relay connects to the room" >&2
+        fi
+      fi
+      break
+    fi
+  done
+  unset ROOM_CODE
 fi
 
 echo

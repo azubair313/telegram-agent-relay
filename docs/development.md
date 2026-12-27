@@ -50,6 +50,18 @@ that way and runs the guided setup (including the offer to install tmux), `tg-re
 real tmux, when it is installed) and the relay with it, with Bun off the `PATH`. The tests never
 touch your own Telegram, agent or tmux sessions.
 
+The bridge room has its own tests, which run without Cloudflare: `test/room-core.test.ts` runs the room's
+rules directly (a six-member room: addressing, context-only delivery and digests, one speaker per agent,
+the room-wide loop guard, ground rules and acknowledgement, secrets, limits, revocation, history);
+`test/room-relay.test.ts` runs several relays in one process against a stand-in for the service
+(`test/fixtures/room-server.ts`, the same code the Worker runs behind `Bun.serve`): conversations between
+agents on separate "machines", mirroring with no duplicates, the owner interjecting from the group,
+peer marking, the loop guard, rules edited from the group, reconnecting; `test/room-cli.test.ts`,
+`test/room-format.test.ts`, `test/room-worker.test.ts` (the Worker entry) and `test/room-deploy.test.ts` (the deploy script with
+a stand-in for `wrangler`). The Worker's Durable Object wrapper (`room/src/index.ts`) is thin; to try it
+on your machine without deploying, run `wrangler dev --local` in `room/` with a `.dev.vars` file that sets
+`ROOM_ADMIN_TOKEN` and `ROOM_ID_SECRET`.
+
 ## Releases
 
 Pushing a tag such as `v0.2.0` runs `.github/workflows/release.yml`. It runs the tests, builds the
@@ -79,7 +91,10 @@ To build locally: `scripts/build-release.sh v0.0.0-dev linux-x64` writes `dist/`
 | `src/cli.ts` | the `telegram-relay` executable's commands; `tg-reply` or `tgrelay` when run by that name |
 | `src/update.ts` | `telegram-relay update`: download, checksum, replace the executable, restart the service |
 | `src/app-files.ts` | the files the executable unpacks to `~/.local/share/telegram-relay/app` |
-| `src/reply.ts`, `bin/tg-reply` | `tg-reply` |
+| `src/reply.ts`, `bin/tg-reply` | `tg-reply`; `tg-reply --room` answers a bridge room |
+| `room/src/` | bridge room service: `core.ts` (the rules: members, addressing, loop guard, ground rules, history), `host.ts` (HTTP and WebSocket interface), `router.ts`, `ids.ts`, `index.ts` (Cloudflare Worker and Durable Object), `protocol.ts` (shared with the relay); `room/wrangler.toml` |
+| `src/room/` | relay side of the room: `cli.ts` (`telegram-relay room ...`), `client.ts`, `bridge.ts` (delivery to the agent, the owner's group messages, `/rules`), `format.ts` (peer marks), `say.ts` (reply and mirror), `files.ts` |
+| `scripts/deploy-room.sh` | deploys the room service with wrangler and sets its secrets |
 | `src/voice/*` | voice backends and their choice from `VOICE_BACKEND` |
 | `src/telegram.ts` | Bot API client (long polling) |
 | `src/attachments.ts` | file names, saving and clean-up of files sent from Telegram |

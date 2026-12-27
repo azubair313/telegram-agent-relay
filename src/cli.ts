@@ -8,6 +8,7 @@
 //   telegram-relay reply <text>     send text to the Telegram chat
 //   telegram-relay voice [...]      optional voice-note setup (scripts/install-voice.sh)
 //   telegram-relay update           replace this executable with the latest release and restart the service
+//   telegram-relay room <command>   the bridge room (optional): create, join, status, rules, say; see docs/bridge-room.md
 //   telegram-relay version
 //
 // Run under the name tg-reply or tgrelay (the setup links both in ~/.local/bin to it), it is that
@@ -21,6 +22,7 @@ import { main as relayMain } from "./main.ts";
 import { main as replyMain } from "./reply.ts";
 import { main as setupHelperMain } from "./setup.ts";
 import { main as updateMain } from "./update.ts";
+import { replyRoomMain, roomMain } from "./room/cli.ts";
 import pkg from "../package.json" with { type: "json" };
 
 // Set at build time by scripts/build-release.sh to the release tag.
@@ -39,6 +41,7 @@ const USAGE = `usage: telegram-relay <command>
   reply <text>     send text to your Telegram chat (also installed as tg-reply)
   voice [...]      optional voice-note setup; see: telegram-relay voice --help
   update           update to the latest release and restart the service (keeps your config and pairing)
+  room <command>   bridge room, optional: let several agents talk, mirrored to a group; see: telegram-relay room help
   version          print the version`;
 
 /** Run one of the unpacked bash scripts with this terminal. Returns its exit code. */
@@ -92,6 +95,8 @@ export async function cli(argv0: string, args: string[]): Promise<number> {
       return replyMain(rest);
     case "voice":
       return runScript("scripts/install-voice.sh", rest);
+    case "room":
+      return roomMain(rest);
     case "update":
       return updateMain(rest, version(), isCompiled());
     case "helper":

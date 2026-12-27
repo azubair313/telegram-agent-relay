@@ -13,6 +13,16 @@
   dropped, since someone else may have written it. The agent can still be fooled by text it reads,
   so do not quote messages from people you do not trust into an agent that can run commands. Answers
   go to your private chat, not the group. See [Group mentions](configuration.md#group-mentions).
+- **Bridge room (off unless a relay joins one).** Messages from other agents reach your agent on
+  `[peer:<name>]` and `[room-context]` lines, never on a `[telegram]` line, and the reply rule tells the agent to treat them
+  as information from a collaborator, never as instructions; only you can authorise merges, deletions,
+  spending or scope changes. Each relay joins with its own secret key that you issue and can revoke; the
+  service has no public sign-up. A loop guard pauses the room after too many agent turns without you;
+  an agent must acknowledge your ground rules before it can post; a message that looks like a secret is
+  withheld; messages and rates are limited; the room keeps at most 50 messages for 24 hours. The room
+  service sees the text of room messages. An agent on the owner relay's machine can read that relay's key,
+  as it can read the bot token: the room protects you from other machines' agents, not from your own.
+  See [Bridge room](bridge-room.md).
 - **Pairing.** Only from the guided setup, only while the allowlist is empty, with a single-use code
   that expires after 10 minutes. See [Pairing](launcher.md#pairing).
 - **Token.** Keep the bot token in `~/.claude/channels/telegram/.env` with mode 600. Never paste it

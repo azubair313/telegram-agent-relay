@@ -95,6 +95,15 @@ describe("token handling", () => {
       expect((err as TelegramError).code).toBe(409);
     }
   });
+
+  test("a refusal because the group became a supergroup carries the new id", async () => {
+    const fetchFn = (async () =>
+      new Response(JSON.stringify({ ok: false, error_code: 400, description: "Bad Request: group chat was upgraded to a supergroup chat", parameters: { migrate_to_chat_id: -1002 } }), {
+        status: 400,
+      })) as unknown as typeof fetch;
+    const api = new BotApi(TOKEN, "https://api.telegram.org", fetchFn);
+    expect(await api.sendMessage(-5, "hi").catch((err) => err)).toMatchObject({ code: 400, migrateTo: -1002 });
+  });
 });
 
 describe("voice configuration mirrors fm-inbox.sh", () => {

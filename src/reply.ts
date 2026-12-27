@@ -11,6 +11,7 @@ import { readAllowlist } from "./allowlist.ts";
 import { loadConfig, redact } from "./config.ts";
 import { splitMessage } from "./split.ts";
 import { type Pending, StateStore } from "./state.ts";
+import { replyRoomMain } from "./room/cli.ts";
 import { BotApi, type TelegramApi } from "./telegram.ts";
 
 /**
@@ -47,6 +48,8 @@ export async function sendReply(text: string, d: ReplyDeps): Promise<number> {
 export async function main(argv: string[]): Promise<number> {
   // `bun run src/reply.ts -- <text>` passes the separator through; drop it.
   const args = argv[0] === "--" ? argv.slice(1) : argv;
+  // The agent's answer to a bridge room, not to the owner's chat: see src/room/cli.ts.
+  if (args[0] === "--room" || args[0] === "--room-ack") return replyRoomMain(args);
   const cfg = loadConfig();
   const text = args.length > 0 ? args.join(" ") : await new Response(Bun.stdin.stream()).text();
   try {

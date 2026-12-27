@@ -59,6 +59,8 @@ export interface TgMessage {
   external_reply?: object;
   /** Set when the message was forwarded: `from` is who forwarded it, not who wrote it. */
   forward_origin?: object;
+  /** Set on the service message that says this group became a supergroup, with its new id. */
+  migrate_to_chat_id?: number;
   /** Set on the service message that opened a forum topic. */
   forum_topic_created?: object;
   /** Messages sent as one album share this id; Telegram sends each item as its own message. */
@@ -78,7 +80,12 @@ export interface TgUpdate {
 }
 
 export class TelegramError extends Error {
-  constructor(message: string, readonly code: number | null) {
+  constructor(
+    message: string,
+    readonly code: number | null,
+    /** The group's new id, when Telegram refused because the group became a supergroup. */
+    readonly migrateTo?: number,
+  ) {
     super(message);
     this.name = "TelegramError";
   }
@@ -89,6 +96,10 @@ export interface TelegramApi {
   getUpdates(offset: number, timeoutSec: number): Promise<TgUpdate[]>;
   sendMessage(chatId: number | string, text: string): Promise<void>;
   sendTyping(chatId: number | string): Promise<void>;
+  /** Like sendMessage, for one message that fits the limit, and returns its id. */
+  sendMessageId(chatId: number | string, text: string): Promise<number>;
+  /** Pin a message in a chat, without notifying anyone. The bot needs the right to pin. */
+  pinMessage(chatId: number | string, messageId: number): Promise<void>;
   downloadFileByFileId(fileId: string): Promise<Uint8Array>;
 }
 
@@ -115,7 +126,7 @@ export class BotApi implements TelegramApi {
     } catch (err) {
       throw new TelegramError(this.scrub(`${method} request failed: ${(err as Error).message}`), null);
     }
-    let payload: { ok?: boolean; result?: T; error_code?: number; description?: string };
+    let payload: { ok?: boolean; result?: T; error_code?: number; description?: string; parameters?: { migrate_to_chat_id?: number } };
     try {
       payload = (await res.json()) as typeof payload;
     } catch {
@@ -123,7 +134,7 @@ export class BotApi implements TelegramApi {
     }
     if (!payload.ok) {
       const desc = this.scrub(payload.description ?? "unknown error");
-      throw new TelegramError(`${method} failed: ${desc}`, payload.error_code ?? res.status);
+      throw new TelegramError(`${method} failed: ${desc}`, payload.error_code ?? res.status, payload.parameters?.migrate_to_chat_id);
     }
     return payload.result as T;
   }
@@ -145,6 +156,15 @@ export class BotApi implements TelegramApi {
     // No parse_mode: the text is sent literally, so Markdown characters
     // from firstmate are shown as written and cannot break the message.
     await this.call("sendMessage", { chat_id: chatId, text }, 30_000);
+  }
+
+  async sendMessageId(chatId: number | string, text: string): Promise<number> {
+    const sent = await this.call<{ message_id: number }>("sendMessage", { chat_id: chatId, text }, 30_000);
+    return sent.message_id;
+  }
+
+  async pinMessage(chatId: number | string, messageId: number): Promise<void> {
+    await this.call("pinChatMessage", { chat_id: chatId, message_id: messageId, disable_notification: true }, 15_000);
   }
 
   async sendTyping(chatId: number | string): Promise<void> {

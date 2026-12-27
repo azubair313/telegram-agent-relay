@@ -15,6 +15,9 @@ import { handleUpdate, VOICE_TIMEOUT_MS, type RelayDeps } from "./relay.ts";
 import { profileByName } from "./profiles.ts";
 import { FirstmateSession, type PrimarySession } from "./session.ts";
 import { StateStore, pluginPollerAlive, processAlive } from "./state.ts";
+import { RoomApi } from "./room/client.ts";
+import { RoomBridge } from "./room/bridge.ts";
+import { readMembership, roomPaths, RoomLocalState, writeMembership } from "./room/files.ts";
 import { BotApi, TelegramError } from "./telegram.ts";
 import { runTmux, TmuxSession } from "./tmux.ts";
 import { selectVoice } from "./voice/select.ts";
@@ -140,10 +143,39 @@ export async function main(): Promise<number> {
     groups,
   };
 
+  // The bridge room is off unless this relay has joined one (telegram-relay room join).
+  let bridge: RoomBridge | undefined;
+  try {
+    const membershipFile = roomPaths().membership;
+    const membership = readMembership(membershipFile);
+    if (membership) {
+      const me = await api.getMe();
+      if (!me.username) throw new Error("the bot has no username");
+      bridge = new RoomBridge({
+        membership,
+        roomApi: new RoomApi(membership.url, membership.room, membership.key),
+        local: new RoomLocalState(cfg.stateDir, membership.room),
+        deps,
+        botUsername: me.username,
+        saveGroupId: (groupId) => {
+          const now = readMembership(membershipFile);
+          if (now?.key === membership.key) writeMembership(membershipFile, { ...now, groupId });
+        },
+      });
+      deps.room = bridge;
+      log(`room: joined ${membership.room} as ${membership.name}; mirrored to group ${membership.groupId}`);
+    }
+  } catch (err) {
+    console.error(`telegram-relay: the bridge room could not start: ${scrub((err as Error).message)}`);
+    return 1;
+  }
+
   state.writePid(process.pid);
+  bridge?.start();
   let stopping = false;
   const shutdown = () => {
     stopping = true;
+    bridge?.stop();
     if (voice.ok) voice.backend?.close();
     state.removePid();
     log("stopped");
