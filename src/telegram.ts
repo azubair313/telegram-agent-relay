@@ -8,6 +8,7 @@ export interface TgUser {
   id: number;
   is_bot?: boolean;
   first_name?: string;
+  username?: string;
 }
 
 export interface TgChat {
@@ -36,6 +37,15 @@ export interface TgFileRef {
   file_size?: number;
 }
 
+/** A marked-up span of a message. Offsets are in UTF-16 code units, as in JavaScript strings. */
+export interface TgEntity {
+  type: string;
+  offset: number;
+  length: number;
+  /** Set for a text_mention: a mention of a user who has no username. */
+  user?: TgUser;
+}
+
 export interface TgMessage {
   message_id: number;
   from?: TgUser;
@@ -43,6 +53,10 @@ export interface TgMessage {
   date?: number;
   text?: string;
   caption?: string;
+  entities?: TgEntity[];
+  caption_entities?: TgEntity[];
+  /** The message this one replies to. Telegram does not nest it further. */
+  reply_to_message?: TgMessage;
   /** Messages sent as one album share this id; Telegram sends each item as its own message. */
   media_group_id?: string;
   voice?: TgVoice;

@@ -52,8 +52,7 @@ The installer needs neither Bun nor a clone. It:
 
 Options go after `sh -s --`: `--version v0.2.0` installs that release instead of the latest, and
 `--no-setup` installs the executable only. For example:
-`curl -fsSL .../install.sh | sh -s -- --version v0.2.0`. Run the same line again to update; then run
-`telegram-relay install --now` to restart the relay on the new version.
+`curl -fsSL .../install.sh | sh -s -- --version v0.2.0`. To update later, see [Update](#update).
 
 The guided setup runs in user space, with no sudo unless you agree to install tmux with it, and it:
 
@@ -132,6 +131,24 @@ and the clone's `src/` (see `scripts/setup.sh`). Use a folder you will keep, bec
 runs from this checkout; moving it later means running the setup again. If Bun is missing, the
 setup prints the install command and stops. `./install.sh` and `./install.sh --now` work like
 `telegram-relay install` and `telegram-relay install --now`.
+
+### Update
+
+An executable installed with the one-line installer updates itself:
+
+```sh
+telegram-relay update
+```
+
+It downloads the latest release for your OS and CPU, checks it against the release's `SHA256SUMS`
+(and refuses anything that does not match), replaces the executable in place, and restarts the relay
+service (systemd `--user` or launchd) if it is running. It prints the old and the new version. Your
+`relay.env`, bot token and pairing are not touched. If the service is stopped, it stays stopped; if no
+service is installed, it says so. Running it again on the latest release changes nothing.
+
+A source install (a clone run with Bun) has no executable to replace, and says so: update it with
+`git pull`, then `./install.sh --now`. To install an older release, run the installer with
+`--version`.
 
 ### tmux
 

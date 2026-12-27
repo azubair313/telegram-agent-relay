@@ -39,6 +39,28 @@ export interface Config {
   sessionHelper: string;
   /** Bot API server: always api.telegram.org outside the tests. */
   apiBase: string;
+  /** TG_GROUP_IDS: groups where the owner's mentions of the bot reach the agent. Empty: groups are off. */
+  groupIds: number[];
+  /** TG_GROUP_ACK: post a short acknowledgement in the group after a mention is relayed. */
+  groupAck: boolean;
+}
+
+/**
+ * Parse TG_GROUP_IDS: group chat ids separated by commas or spaces. A group's id is a negative whole
+ * number (a supergroup's looks like -1001234567890). Anything else is refused, so a typo cannot
+ * silently leave a group off, or turn on the wrong one.
+ */
+export function parseGroupIds(raw: string | undefined): number[] {
+  const ids: number[] = [];
+  for (const part of (raw ?? "").split(/[\s,]+/)) {
+    if (part === "") continue;
+    const id = Number(part);
+    if (!/^-\d+$/.test(part) || !Number.isSafeInteger(id)) {
+      throw new Error(`TG_GROUP_IDS "${part}" is not a group id (a negative whole number such as -1001234567890)`);
+    }
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return ids;
 }
 
 /** api.telegram.org. TG_API_BASE exists for the tests only, to reach a fake server; it is not a user setting. */
@@ -127,12 +149,12 @@ export function configProblem(cfg: Config): string | null {
   return null;
 }
 
-function onOff(raw: string | undefined): boolean | null {
+function onOff(raw: string | undefined, name = "TG_FIRSTMATE"): boolean | null {
   if (raw === undefined || raw.trim() === "") return null;
   const v = raw.trim().toLowerCase();
   if (v === "on" || v === "1" || v === "true") return true;
   if (v === "off" || v === "0" || v === "false") return false;
-  throw new Error(`TG_FIRSTMATE "${raw}" is not on or off`);
+  throw new Error(`${name} "${raw}" is not on or off`);
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -163,5 +185,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     pluginPidFile: env.TG_PLUGIN_PID_FILE || join(channelDir, "bot.pid"),
     sessionHelper: join(appDir(env), "bin", "tg-session.sh"),
     apiBase: apiBaseFrom(env),
+    groupIds: parseGroupIds(env.TG_GROUP_IDS),
+    groupAck: onOff(env.TG_GROUP_ACK, "TG_GROUP_ACK") ?? false,
   };
 }

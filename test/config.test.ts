@@ -2,7 +2,7 @@ import { describe, expect, test, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { apiBaseFrom, configProblem, loadConfig, requireSessionTarget } from "../src/config.ts";
+import { apiBaseFrom, configProblem, loadConfig, parseGroupIds, requireSessionTarget } from "../src/config.ts";
 
 let dir: string;
 let envFile: string;
@@ -105,5 +105,34 @@ describe("TG_API_BASE", () => {
     for (const bad of ["file:///etc/passwd", "api.telegram.org", "https://", "https://a b"]) {
       expect(() => apiBaseFrom({ TG_API_BASE: bad })).toThrow(/is not an http or https URL/);
     }
+  });
+});
+
+describe("group settings", () => {
+  test("off by default: no groups, no acknowledgement", () => {
+    const cfg = loadConfig(base());
+    expect(cfg.groupIds).toEqual([]);
+    expect(cfg.groupAck).toBe(false);
+  });
+
+  test("TG_GROUP_IDS takes group ids separated by commas or spaces", () => {
+    expect(parseGroupIds("-1001234567890, -42  -1001234567890")).toEqual([-1001234567890, -42]);
+    expect(parseGroupIds("")).toEqual([]);
+    expect(parseGroupIds(undefined)).toEqual([]);
+    expect(loadConfig({ ...base(), TG_GROUP_IDS: "-100123", TG_GROUP_ACK: "on" })).toMatchObject({
+      groupIds: [-100123],
+      groupAck: true,
+    });
+  });
+
+  test("a value that is not a group id is refused, so a typo cannot turn on the wrong chat", () => {
+    for (const bad of ["123456", "-abc", "-1.5", "@mygroup", "-100123,oops", "0"]) {
+      expect(() => parseGroupIds(bad)).toThrow(/TG_GROUP_IDS/);
+    }
+  });
+
+  test("TG_GROUP_ACK must be on or off", () => {
+    expect(() => loadConfig({ ...base(), TG_GROUP_ACK: "maybe" })).toThrow(/TG_GROUP_ACK "maybe" is not on or off/);
+    expect(loadConfig({ ...base(), TG_GROUP_ACK: "off" }).groupAck).toBe(false);
   });
 });

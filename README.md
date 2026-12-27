@@ -95,6 +95,11 @@ sequenceDiagram
 - The agent answers with `tg-reply`, which sends the text back to your chat.
 - Voice notes are transcribed, and files you send are saved for the agent. See
   [Voice notes and attachments](docs/voice-and-attachments.md).
+- Optional: mention the bot in a Telegram group you list, and the message reaches the agent without
+  forwarding. See [Group mentions](docs/configuration.md#group-mentions).
+- **Update** an installed executable with `telegram-relay update`: it downloads the latest release,
+  checks its checksum, replaces the executable and restarts the service. Your config, token and
+  pairing stay. See [Update](docs/install.md#update).
 
 ## Supported agents
 
@@ -115,7 +120,9 @@ them. See [Agent profiles](docs/configuration.md#agent-profiles).
 
 ## Security
 
-- **Allowlist.** Only the one Telegram id in `allowFrom` is accepted. Group chats are never accepted.
+- **Allowlist.** Only the one Telegram id in `allowFrom` is accepted. Group chats are never admitted as
+  senders. Optionally, your own mention of the bot in a group you list is relayed; see
+  [Group mentions](docs/configuration.md#group-mentions).
 - **Pairing.** Only from the guided setup, only while the allowlist is empty, with a single-use code.
 - **Token.** It lives in `~/.claude/channels/telegram/.env` with mode 600, and is never logged.
 - **Two-step verification.** Turn it on for your Telegram account: a stolen account can message the bot.

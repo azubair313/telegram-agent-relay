@@ -34,7 +34,9 @@ The tests use fakes for Telegram, the agent pane (a fake tmux), the session and 
 the allowlist, message splitting, profile detection and screen classification, the tmux session
 (typing, submitting, the generic idle-wait), waiting for terminal input, the session-down fallback,
 voice handling, `/status`, reply targeting, token redaction, attachments, config migration, and
-pairing (expiry, single use, wrong attempts, group chats, the allowlist rule). `test/install.test.ts`
+pairing (expiry, single use, wrong attempts, group chats, the allowlist rule). `test/groups.test.ts`
+covers group mentions (who is dropped, listed and unlisted groups, quoted messages, where replies go),
+and `test/update.test.ts` covers `telegram-relay update` against a local release server. `test/install.test.ts`
 runs `install.sh` from the clone against a temporary `HOME`, with stand-ins for `systemctl`,
 `launchctl`, `tmux`, the package managers and a local fake Telegram server; it checks that an existing install keeps its
 token, allowlist and `relay.env` unchanged, and that tmux is installed only after a yes.
@@ -68,13 +70,14 @@ To build locally: `scripts/build-release.sh v0.0.0-dev linux-x64` writes `dist/`
 | Path | Purpose |
 | --- | --- |
 | `src/main.ts` | service: poll loop, typing indicator, startup checks, session choice |
-| `src/relay.ts` | the rules for one update (allowlist, mark, wait, fallback) |
+| `src/relay.ts` | the rules for one update (allowlist, mark, wait, fallback, group mentions) |
 | `src/tmux.ts` | default session: reads and types into a tmux pane, generic idle-wait |
 | `src/launcher.ts`, `bin/tgrelay` | the launcher, and the session that follows it (`TG_TARGET=launcher`) |
 | `src/profiles.ts` | agent profiles: busy, idle, pending input, submit key, detection |
 | `src/session.ts` | the session interface, and the firstmate-extra session |
 | `src/inbox.ts` | firstmate inbox fallback and `/status` (firstmate extra only) |
 | `src/cli.ts` | the `telegram-relay` executable's commands; `tg-reply` or `tgrelay` when run by that name |
+| `src/update.ts` | `telegram-relay update`: download, checksum, replace the executable, restart the service |
 | `src/app-files.ts` | the files the executable unpacks to `~/.local/share/telegram-relay/app` |
 | `src/reply.ts`, `bin/tg-reply` | `tg-reply` |
 | `src/voice/*` | voice backends and their choice from `VOICE_BACKEND` |

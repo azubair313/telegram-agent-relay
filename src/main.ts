@@ -101,6 +101,21 @@ export async function main(): Promise<number> {
   const voice = selectVoice(cfg.firstmate ? cfg.fmHome : "");
   log(`voice: ${voice.label}${voice.ok ? "" : ` (unavailable: ${voice.reason})`}`);
 
+  // Group mentions are off unless TG_GROUP_IDS lists a group. The bot's own name is needed to
+  // recognise a mention of it, so it is asked for once at start.
+  let groups: RelayDeps["groups"];
+  if (cfg.groupIds.length > 0) {
+    try {
+      const me = await api.getMe();
+      if (!me.username) throw new Error("the bot has no username");
+      groups = { ids: new Set(cfg.groupIds), ack: cfg.groupAck, botId: me.id, botUsername: me.username };
+      log(`groups: mentions by the owner in ${cfg.groupIds.length} group(s) reach the agent${cfg.groupAck ? "; acknowledged in the group" : ""}`);
+    } catch (err) {
+      console.error(`telegram-relay: TG_GROUP_IDS is set but the bot's name could not be read: ${scrub((err as Error).message)}`);
+      return 1;
+    }
+  }
+
   const deps: RelayDeps = {
     api,
     session,
@@ -122,6 +137,7 @@ export async function main(): Promise<number> {
     composerWaitMs: envInt(process.env, "TG_COMPOSER_WAIT_MS", 300_000),
     composerPollMs: envInt(process.env, "TG_COMPOSER_POLL_MS", 1_000),
     typingMs: envInt(process.env, "TG_TYPING_MS", 600_000),
+    groups,
   };
 
   state.writePid(process.pid);

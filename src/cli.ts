@@ -7,6 +7,7 @@
 //   telegram-relay run              the relay itself, in the foreground (the service runs this)
 //   telegram-relay reply <text>     send text to the Telegram chat
 //   telegram-relay voice [...]      optional voice-note setup (scripts/install-voice.sh)
+//   telegram-relay update           replace this executable with the latest release and restart the service
 //   telegram-relay version
 //
 // Run under the name tg-reply or tgrelay (the setup links both in ~/.local/bin to it), it is that
@@ -19,6 +20,7 @@ import { main as launcherMain } from "./launcher.ts";
 import { main as relayMain } from "./main.ts";
 import { main as replyMain } from "./reply.ts";
 import { main as setupHelperMain } from "./setup.ts";
+import { main as updateMain } from "./update.ts";
 import pkg from "../package.json" with { type: "json" };
 
 // Set at build time by scripts/build-release.sh to the release tag.
@@ -36,6 +38,7 @@ const USAGE = `usage: telegram-relay <command>
   run              run the relay in the foreground (the service runs this)
   reply <text>     send text to your Telegram chat (also installed as tg-reply)
   voice [...]      optional voice-note setup; see: telegram-relay voice --help
+  update           update to the latest release and restart the service (keeps your config and pairing)
   version          print the version`;
 
 /** Run one of the unpacked bash scripts with this terminal. Returns its exit code. */
@@ -89,6 +92,8 @@ export async function cli(argv0: string, args: string[]): Promise<number> {
       return replyMain(rest);
     case "voice":
       return runScript("scripts/install-voice.sh", rest);
+    case "update":
+      return updateMain(rest, version(), isCompiled());
     case "helper":
       // The guided setup's own steps (token check, pairing); see src/setup.ts.
       return setupHelperMain(rest);
