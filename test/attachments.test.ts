@@ -66,14 +66,14 @@ function deps(over: Partial<RelayDeps> & { session?: FakeSession; api?: FakeApi;
 const BYTES = Uint8Array.from([1, 2, 3, 4]);
 
 describe("file names", () => {
-  test("keeps the extension and prefixes the Telegram message id", () => {
-    expect(attachmentFileName(7, { kind: "document", fileId: "x", fileName: "Report Q1.pdf" })).toBe(
+  test("keeps the extension and puts the unique prefix first", () => {
+    expect(attachmentFileName("7", { kind: "document", fileId: "x", fileName: "Report Q1.pdf" })).toBe(
       "7-Report_Q1.pdf",
     );
   });
 
   test("a photo with no name is named from its kind", () => {
-    expect(attachmentFileName(9, { kind: "photo", fileId: "p", mime: "image/jpeg" })).toBe("9-photo.jpg");
+    expect(attachmentFileName("9", { kind: "photo", fileId: "p", mime: "image/jpeg" })).toBe("9-photo.jpg");
   });
 
   test("path traversal keeps only the last component", () => {
@@ -114,7 +114,7 @@ describe("file names", () => {
 
 describe("saving", () => {
   test("writes into the day folder with private modes and an absolute path", () => {
-    const path = saveAttachment(files, BYTES, 5, { kind: "document", fileId: "x", fileName: "a.md" }, NOW);
+    const path = saveAttachment(files, BYTES, "5", { kind: "document", fileId: "x", fileName: "a.md" }, NOW);
     expect(path).toBe(resolve(join(files, DAY, "5-a.md")));
     expect(statSync(join(files, DAY)).mode & 0o777).toBe(0o700);
     expect(statSync(path).mode & 0o777).toBe(0o600);
@@ -123,8 +123,8 @@ describe("saving", () => {
 
   test("never overwrites an existing file", () => {
     const a = { kind: "document" as const, fileId: "x", fileName: "a.md" };
-    saveAttachment(files, BYTES, 5, a, NOW);
-    expect(() => saveAttachment(files, BYTES, 5, a, NOW)).toThrow();
+    saveAttachment(files, BYTES, "5", a, NOW);
+    expect(() => saveAttachment(files, BYTES, "5", a, NOW)).toThrow();
   });
 });
 
@@ -183,7 +183,7 @@ describe("attachments in handleUpdate", () => {
       d,
     );
     expect(api.downloads).toEqual(["big"]);
-    const path = join(files, DAY, "5-photo.jpg");
+    const path = join(files, DAY, "5-5-photo.jpg");
     expect(session.injected).toEqual([`${MARK}attachment: ${resolve(path)} (image/jpeg, 4 bytes) caption: none`]);
     expect(readFileSync(path)).toEqual(Buffer.from(BYTES));
   });
@@ -199,7 +199,7 @@ describe("attachments in handleUpdate", () => {
       d,
     );
     expect(session.injected).toEqual([
-      `${MARK}attachment: ${resolve(join(files, DAY, "6-Report_Q1.pdf"))} (application/pdf, 4 bytes) caption: see attached - please read`,
+      `${MARK}attachment: ${resolve(join(files, DAY, "6-6-Report_Q1.pdf"))} (application/pdf, 4 bytes) caption: see attached - please read`,
     ]);
   });
 
@@ -210,7 +210,7 @@ describe("attachments in handleUpdate", () => {
     await handleUpdate(fileUpdate(7, OWNER, { video: { file_id: "v", mime_type: "video/mp4" } }), d);
     await handleUpdate(fileUpdate(8, OWNER, { audio: { file_id: "a", file_name: "talk.mp3", mime_type: "audio/mpeg" } }), d);
     expect(session.injected[0]).toContain("(video/mp4, 4 bytes)");
-    expect(session.injected[1]).toContain(`${join(files, DAY, "8-talk.mp3")}`);
+    expect(session.injected[1]).toContain(`${join(files, DAY, "8-8-talk.mp3")}`);
     expect(session.injected[1]).toContain("(audio/mpeg, 4 bytes)");
   });
 
@@ -284,7 +284,7 @@ describe("attachments in handleUpdate", () => {
     const { d, api, inbox } = deps({ session: new FakeSession(false) });
     api.files.set("p", BYTES);
     await handleUpdate(fileUpdate(41, OWNER, { photo: [{ file_id: "p", width: 10, height: 10 }] }), d);
-    const path = join(files, DAY, "41-photo.jpg");
+    const path = join(files, DAY, "41-41-photo.jpg");
     expect(existsSync(path)).toBe(true);
     expect(inbox.notes).toEqual([
       {
@@ -303,6 +303,6 @@ describe("attachments in handleUpdate", () => {
     );
     const line = session.injected[0];
     const path = line.match(/attachment: (\S+) /)![1];
-    expect(path).toBe(resolve(join(files, DAY, "42-owned.sh")));
+    expect(path).toBe(resolve(join(files, DAY, "42-42-owned.sh")));
   });
 });

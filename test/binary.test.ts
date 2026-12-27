@@ -181,6 +181,52 @@ describe("the compiled executable", () => {
     expect(readFileSync(calls, "utf8")).toBe("");
   });
 
+  test("update replaces the installed executable with the latest release, checked against its checksum", async () => {
+    const relay = await installFromRelease();
+    const before = (await run([relay, "version"], [], { HOME: home, PATH: PATH_NO_BUN() })).out.trim();
+
+    // A newer release: an archive holding a stand-in executable that reports v9.9.9.
+    const stage = join(tmp, "stage-new");
+    mkdirSync(stage);
+    writeFileSync(join(stage, "telegram-relay"), '#!/bin/sh\n[ "$1" = version ] && echo v9.9.9\nexit 0\n');
+    chmodSync(join(stage, "telegram-relay"), 0o755);
+    const asset = `telegram-relay-${TARGET}.tar.gz`;
+    const tar = join(tmp, asset);
+    expect(Bun.spawnSync(["tar", "-czf", tar, "-C", stage, "telegram-relay"]).exitCode).toBe(0);
+    const archive = new Uint8Array(readFileSync(tar));
+    let sum = createHash("sha256").update(archive).digest("hex");
+    const server = Bun.serve({
+      port: 0,
+      fetch: (req) => {
+        const path = new URL(req.url).pathname;
+        if (path.endsWith("/SHA256SUMS")) return new Response(`${sum}  ${asset}\n`);
+        if (path.endsWith(`/${asset}`)) return new Response(archive);
+        return new Response("no", { status: 404 });
+      },
+    });
+    try {
+      const env = { HOME: home, PATH: PATH_NO_BUN(), TG_RELAY_RELEASES_URL: `http://127.0.0.1:${server.port}/releases` };
+
+      // A wrong checksum is refused and the installed executable stays as it was.
+      const real = sum;
+      sum = "0".repeat(64);
+      const bad = await run([relay, "update"], [], env);
+      expect(bad.code).toBe(1);
+      expect(bad.err).toContain("checksum mismatch");
+      expect((await run([relay, "version"], [], env)).out.trim()).toBe(before);
+
+      sum = real;
+      const ok = await run([relay, "update"], [], env);
+      expect(ok.err).toBe("");
+      expect(ok.code).toBe(0);
+      expect(ok.out).toContain(`${before} -> v9.9.9`);
+      expect((await run([relay, "version"], [], env)).out.trim()).toBe("v9.9.9");
+      expect(readFileSync(calls, "utf8")).not.toContain("bun ");
+    } finally {
+      server.stop(true);
+    }
+  }, 60_000);
+
   test("tg-reply ignores the .env and bunfig.toml of the folder it runs in", async () => {
     const channel = join(home, ".claude", "channels", "telegram");
     mkdirSync(channel, { recursive: true });

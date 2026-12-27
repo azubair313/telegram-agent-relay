@@ -60,18 +60,19 @@ A photo, document, video or audio file sent to the bot is downloaded and saved. 
 line per file with the saved path:
 
 ```
-[telegram] attachment: ~/.local/state/telegram-relay/files/2026-12-19/42-Report_Q1.pdf (application/pdf, 183204 bytes) caption: see attached
+[telegram] attachment: ~/.local/state/telegram-relay/files/2026-12-19/9041-42-Report_Q1.pdf (application/pdf, 183204 bytes) caption: see attached
 ```
 
 - **Where:** `<TG_STATE_DIR>/files/YYYY-MM-DD/`, one folder per UTC day. The folder is mode 0700 and
   each file 0600.
-- **Names:** `<message id>-<sanitised name>`. The sender's name keeps only its last path component,
-  loses leading dots and dashes, has other unsafe characters replaced by `_`, and is capped at 100
-  characters with its extension kept. Photos are named `photo.jpg`. A file is never written outside
-  its day folder, and an existing file is never overwritten.
+- **Names:** `<update id>-<message id>-<sanitised name>`. The sender's name keeps only its last path
+  component, loses leading dots and dashes, has other unsafe characters replaced by `_`, and is
+  capped at 100 characters with its extension kept. Photos are named `photo.jpg`. A file is never
+  written outside its day folder, and an existing file is never overwritten.
 - **Limit:** Telegram's 20 MB bot download limit. A larger file, or one whose download fails, is not
   saved or announced. The sender gets a short reply saying why.
-- **Access:** only the allowlisted user's files are downloaded.
+- **Access:** only files the allowlisted user sends are downloaded, plus, with group mentions on,
+  files in a group message that user quotes. See [Group mentions](configuration.md#group-mentions).
 - **Clean-up:** on start and once a day, saved files older than 7 days (by modification time) are
   deleted, and empty day folders are removed. Nothing outside `files/` is touched.
 - **Secrets:** the bot token and the Telegram file URL (which contains the token) never appear in a
