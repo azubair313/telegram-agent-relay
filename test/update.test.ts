@@ -160,6 +160,45 @@ describe("update", () => {
     expect(calls.some((c) => c.includes("restart"))).toBe(false);
   });
 
+  test.each(["", "unknown\n"])("a service state of %j is an error naming the restart command, not a stopped service", async (stdout) => {
+    publish("v0.2.0");
+    installUnit();
+    const run = deps().run;
+    expect(await runUpdate(deps({ run: (cmd) => (cmd.includes("is-active") ? { code: 1, stdout } : run(cmd)) }))).toBe(1);
+    expect(out.join("\n")).not.toContain("left stopped");
+    expect(err.join("\n")).toContain("systemctl --user restart telegram-relay");
+
+    // The file is already replaced, so the next run has nothing to do but still names the command.
+    out = [];
+    expect(await runUpdate(deps({ currentVersion: "v0.2.0" }))).toBe(0);
+    expect(out.join("\n")).toContain("systemctl --user restart telegram-relay");
+  });
+
+  test("a download cut off partway is reported and changes nothing", async () => {
+    publish("v0.2.0");
+    const fetchFn = (async (url: string) => {
+      if (url.endsWith("SHA256SUMS")) return fetch(url);
+      return new Response(new ReadableStream({ start: (c) => c.error(new Error("connection reset")) }));
+    }) as unknown as typeof fetch;
+    expect(await runUpdate(deps({ fetchFn }))).toBe(1);
+    expect(err.join("\n")).toContain("could not download telegram-relay-linux-x64.tar.gz: connection reset");
+    expect(readFileSync(bin, "utf8")).toBe("#!/bin/sh\necho old\n");
+  });
+
+  test("a temporary folder that cannot be created is reported, not thrown", async () => {
+    publish("v0.2.0");
+    const before = process.env.TMPDIR;
+    process.env.TMPDIR = join(tmp, "absent");
+    try {
+      expect(await runUpdate(deps())).toBe(1);
+    } finally {
+      if (before === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = before;
+    }
+    expect(err.join("\n")).toContain("telegram-relay: update: ");
+    expect(readFileSync(bin, "utf8")).toBe("#!/bin/sh\necho old\n");
+  });
+
   test("no service installed: says so and still updates", async () => {
     publish("v0.2.0");
     expect(await runUpdate(deps())).toBe(0);

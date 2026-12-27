@@ -15,6 +15,10 @@ import { dirname, join } from "node:path";
 const REPO = "azubair313/telegram-agent-relay";
 const UNIT = "telegram-relay.service";
 const LAUNCHD_LABEL = "dev.telegram-relay";
+const RESTART_COMMAND = {
+  systemd: "systemctl --user restart telegram-relay",
+  launchd: "telegram-relay install --now",
+};
 
 export interface UpdateDeps {
   /** The running program: replaced in place. */
@@ -59,19 +63,17 @@ export function realUpdateDeps(currentVersion: string, compiled: boolean): Updat
   };
 }
 
-class UpdateError extends Error {}
-
-/** The release asset name for this machine, as install.sh picks it. Throws UpdateError when there is no build. */
+/** The release asset name for this machine, as install.sh picks it. Throws when there is no build. */
 export function detectTarget(d: Pick<UpdateDeps, "platform" | "arch" | "run">): string {
   let os: string;
   if (d.platform === "linux") os = "linux";
   else if (d.platform === "darwin") os = "darwin";
-  else throw new UpdateError(`no build for ${d.platform}. Builds exist for macOS and Linux (on Windows, use WSL2).`);
+  else throw new Error(`no build for ${d.platform}. Builds exist for macOS and Linux (on Windows, use WSL2).`);
 
   let arch: string;
   if (d.arch === "x64") arch = "x64";
   else if (d.arch === "arm64") arch = "arm64";
-  else throw new UpdateError(`no build for the ${d.arch} CPU on ${os}. Builds exist for x64 and arm64.`);
+  else throw new Error(`no build for the ${d.arch} CPU on ${os}. Builds exist for x64 and arm64.`);
 
   // A process under Rosetta reports x64 on Apple silicon; the native build is the right one.
   if (os === "darwin" && arch === "x64" && d.run(["sysctl", "-n", "sysctl.proc_translated"]).stdout.trim() === "1") {
@@ -95,17 +97,19 @@ export function checksumFor(sums: string, asset: string): string | null {
 
 async function download(d: UpdateDeps, url: string, what: string): Promise<Uint8Array> {
   let res: Response;
+  let body: ArrayBuffer;
   try {
     res = await d.fetchFn(url);
+    body = await res.arrayBuffer();
   } catch (e) {
-    throw new UpdateError(`could not download ${what}: ${(e as Error).message}`);
+    throw new Error(`could not download ${what}: ${(e as Error).message}`);
   }
-  if (!res.ok) throw new UpdateError(`could not download ${what} (HTTP ${res.status})`);
+  if (!res.ok) throw new Error(`could not download ${what} (HTTP ${res.status})`);
   // Like install.sh's --proto-redir =https: a release download may not be bounced to plain http.
   if (!d.env.TG_RELAY_RELEASES_URL && res.url && !res.url.startsWith("https://")) {
-    throw new UpdateError(`${what} was redirected to a non-https address; refusing to use it`);
+    throw new Error(`${what} was redirected to a non-https address; refusing to use it`);
   }
-  return new Uint8Array(await res.arrayBuffer());
+  return new Uint8Array(body);
 }
 
 /** How the service runs, if the setup installed one: systemd --user, launchd, or none. */
@@ -124,12 +128,18 @@ async function restartService(d: UpdateDeps, home: string): Promise<string> {
   }
   if (kind === "systemd") {
     const state = d.run(["systemctl", "--user", "is-active", UNIT]).stdout.trim();
-    if (!["active", "activating", "reloading"].includes(state)) {
+    if (["inactive", "failed", "deactivating"].includes(state)) {
       return `the service is not running, so it was left stopped. Start it with: systemctl --user start telegram-relay`;
+    }
+    if (!["active", "activating", "reloading"].includes(state)) {
+      throw new Error(
+        "the executable is updated, but systemd --user did not say whether the service is running, so it was not restarted.\n" +
+          `  Run this from your own login session: ${RESTART_COMMAND.systemd}`,
+      );
     }
     const r = d.run(["systemctl", "--user", "restart", UNIT]);
     if (r.code !== 0) {
-      throw new UpdateError("the executable is updated, but the service did not restart. Run: systemctl --user restart telegram-relay");
+      throw new Error(`the executable is updated, but the service did not restart. Run: ${RESTART_COMMAND.systemd}`);
     }
     return "restarted the service (systemd --user).";
   }
@@ -145,7 +155,7 @@ async function restartService(d: UpdateDeps, home: string): Promise<string> {
   d.run(["launchctl", "enable", target]);
   const r = d.run(["launchctl", "bootstrap", domain, plist]);
   if (r.code !== 0) {
-    throw new UpdateError("the executable is updated, but the service did not restart. Run: telegram-relay install --now");
+    throw new Error(`the executable is updated, but the service did not restart. Run: ${RESTART_COMMAND.launchd}`);
   }
   return "restarted the service (launchd).";
 }
@@ -172,9 +182,9 @@ export async function runUpdate(d: UpdateDeps): Promise<number> {
 
     // Refuse anything that does not match the published checksum.
     const want = checksumFor(sums, asset);
-    if (!want) throw new UpdateError(`SHA256SUMS has no checksum for ${asset}; refusing to update`);
+    if (!want) throw new Error(`SHA256SUMS has no checksum for ${asset}; refusing to update`);
     const got = sha256Hex(archive);
-    if (got !== want) throw new UpdateError(`checksum mismatch for ${asset} (expected ${want}, got ${got}); refusing to update`);
+    if (got !== want) throw new Error(`checksum mismatch for ${asset} (expected ${want}, got ${got}); refusing to update`);
     d.out("update: checksum ok");
 
     tmp = mkdtempSync(join(tmpdir(), "telegram-relay-update-"));
@@ -182,15 +192,17 @@ export async function runUpdate(d: UpdateDeps): Promise<number> {
     writeFileSync(archiveFile, archive);
     const unpacked = join(tmp, "x");
     mkdirSync(unpacked);
-    if (d.run(["tar", "-xzf", archiveFile, "-C", unpacked]).code !== 0) throw new UpdateError(`could not unpack ${asset}`);
+    if (d.run(["tar", "-xzf", archiveFile, "-C", unpacked]).code !== 0) throw new Error(`could not unpack ${asset}`);
     const fresh = join(unpacked, "telegram-relay");
-    if (!existsSync(fresh)) throw new UpdateError(`${asset} does not contain telegram-relay`);
+    if (!existsSync(fresh)) throw new Error(`${asset} does not contain telegram-relay`);
     chmodSync(fresh, 0o755);
 
     const newVersion = d.run([fresh, "version"]).stdout.trim();
-    if (!newVersion) throw new UpdateError("the downloaded executable does not run on this machine; nothing was changed");
+    if (!newVersion) throw new Error("the downloaded executable does not run on this machine; nothing was changed");
     if (newVersion === d.currentVersion) {
       d.out(`update: already on the latest release (${newVersion}); nothing to do`);
+      const kind = installedService(d, home);
+      if (kind) d.out(`update: if an earlier update could not restart the service, run: ${RESTART_COMMAND[kind]}`);
       return 0;
     }
 
@@ -204,7 +216,7 @@ export async function runUpdate(d: UpdateDeps): Promise<number> {
       renameSync(staged, dest);
     } catch (e) {
       rmSync(staged, { force: true });
-      throw new UpdateError(`could not replace ${dest}: ${(e as Error).message}`);
+      throw new Error(`could not replace ${dest}: ${(e as Error).message}`);
     }
     d.out(`update: replaced ${dest}`);
     d.out(`update: ${d.currentVersion} -> ${newVersion}`);
@@ -213,8 +225,7 @@ export async function runUpdate(d: UpdateDeps): Promise<number> {
     d.out("update: your config, bot token and pairing are unchanged");
     return 0;
   } catch (e) {
-    if (!(e instanceof UpdateError)) throw e;
-    d.err(`telegram-relay: update: ${e.message}`);
+    d.err(`telegram-relay: update: ${(e as Error).message}`);
     return 1;
   } finally {
     if (tmp) rmSync(tmp, { recursive: true, force: true });

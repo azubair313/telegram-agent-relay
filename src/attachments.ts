@@ -20,7 +20,7 @@ export const ATTACHMENT_LIMIT_BYTES = 20 * 1024 * 1024;
 /** Saved files older than this are deleted by clean-up. */
 export const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** Longest file name kept from the sender, extension included, before the message id prefix. */
+/** Longest file name kept from the sender, extension included, before the prefix. */
 export const MAX_NAME_LENGTH = 100;
 
 const DAY_DIR = /^\d{4}-\d{2}-\d{2}$/;
@@ -102,11 +102,11 @@ export function sanitiseName(raw: string | undefined, fallback: string): string 
   return `${stem}${ext}`;
 }
 
-/** The on-disk name for one attachment: the message id prefix keeps names unique. */
-export function attachmentFileName(messageId: number, a: Attachment): string {
+/** The on-disk name for one attachment: the prefix, unique per update and message, keeps names unique. */
+export function attachmentFileName(prefix: string, a: Attachment): string {
   const ext = a.fileName ? "" : (MIME_EXTENSIONS[a.mime ?? ""] ?? "");
   const raw = a.fileName ?? (a.kind === "photo" ? `photo${ext || ".jpg"}` : `${a.kind}${ext}`);
-  return `${messageId}-${sanitiseName(raw, a.kind)}`;
+  return `${prefix}-${sanitiseName(raw, a.kind)}`;
 }
 
 /** The UTC day folder name, YYYY-MM-DD, for a time in epoch milliseconds. */
@@ -134,14 +134,14 @@ export function assertInside(parent: string, child: string): void {
 export function saveAttachment(
   root: string,
   bytes: Uint8Array,
-  messageId: number,
+  prefix: string,
   a: Attachment,
   nowMs: number,
 ): string {
   const dir = join(root, dayFolder(nowMs));
   ensurePrivateDir(root);
   ensurePrivateDir(dir);
-  const file = join(dir, attachmentFileName(messageId, a));
+  const file = join(dir, attachmentFileName(prefix, a));
   assertInside(dir, file);
   writeFileSync(file, bytes, { mode: 0o600, flag: "wx" });
   chmodSync(file, 0o600);

@@ -108,7 +108,7 @@ export async function main(): Promise<number> {
     try {
       const me = await api.getMe();
       if (!me.username) throw new Error("the bot has no username");
-      groups = { ids: new Set(cfg.groupIds), ack: cfg.groupAck, botId: me.id, botUsername: me.username };
+      groups = { ids: new Set(cfg.groupIds), ack: cfg.groupAck, botUsername: me.username };
       log(`groups: mentions by the owner in ${cfg.groupIds.length} group(s) reach the agent${cfg.groupAck ? "; acknowledged in the group" : ""}`);
     } catch (err) {
       console.error(`telegram-relay: TG_GROUP_IDS is set but the bot's name could not be read: ${scrub((err as Error).message)}`);

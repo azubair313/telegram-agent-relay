@@ -42,8 +42,6 @@ export interface TgEntity {
   type: string;
   offset: number;
   length: number;
-  /** Set for a text_mention: a mention of a user who has no username. */
-  user?: TgUser;
 }
 
 export interface TgMessage {
@@ -57,9 +55,17 @@ export interface TgMessage {
   caption_entities?: TgEntity[];
   /** The message this one replies to. Telegram does not nest it further. */
   reply_to_message?: TgMessage;
+  /** Set instead of reply_to_message when the replied-to message is in another chat. */
+  external_reply?: object;
+  /** Set when the message was forwarded: `from` is who forwarded it, not who wrote it. */
+  forward_origin?: object;
+  /** Set on the service message that opened a forum topic. */
+  forum_topic_created?: object;
   /** Messages sent as one album share this id; Telegram sends each item as its own message. */
   media_group_id?: string;
   voice?: TgVoice;
+  sticker?: object;
+  video_note?: object;
   photo?: TgPhotoSize[];
   document?: TgFileRef;
   video?: TgFileRef;

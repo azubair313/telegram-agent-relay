@@ -60,12 +60,12 @@ A photo, document, video or audio file sent to the bot is downloaded and saved. 
 line per file with the saved path:
 
 ```
-[telegram] attachment: ~/.local/state/telegram-relay/files/2026-12-19/42-Report_Q1.pdf (application/pdf, 183204 bytes) caption: see attached
+[telegram] attachment: ~/.local/state/telegram-relay/files/2026-12-19/9041-42-Report_Q1.pdf (application/pdf, 183204 bytes) caption: see attached
 ```
 
 - **Where:** `<TG_STATE_DIR>/files/YYYY-MM-DD/`, one folder per UTC day. The folder is mode 0700 and
   each file 0600.
-- **Names:** `<message id>-<sanitised name>`. The sender's name keeps only its last path component,
+- **Names:** `<update id>-<message id>-<sanitised name>`. The sender's name keeps only its last path component,
   loses leading dots and dashes, has other unsafe characters replaced by `_`, and is capped at 100
   characters with its extension kept. Photos are named `photo.jpg`. A file is never written outside
   its day folder, and an existing file is never overwritten.
