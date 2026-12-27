@@ -172,6 +172,7 @@ export async function runUpdate(d: UpdateDeps): Promise<number> {
   const home = d.env.HOME || homedir();
   const releases = d.env.TG_RELAY_RELEASES_URL || `https://github.com/${REPO}/releases`;
   let tmp: string | null = null;
+  let staged: string | null = null;
   try {
     const target = detectTarget(d);
     const asset = `telegram-relay-${target}.tar.gz`;
@@ -195,9 +196,20 @@ export async function runUpdate(d: UpdateDeps): Promise<number> {
     if (d.run(["tar", "-xzf", archiveFile, "-C", unpacked]).code !== 0) throw new Error(`could not unpack ${asset}`);
     const fresh = join(unpacked, "telegram-relay");
     if (!existsSync(fresh)) throw new Error(`${asset} does not contain telegram-relay`);
-    chmodSync(fresh, 0o755);
 
-    const newVersion = d.run([fresh, "version"]).stdout.trim();
+    // Copy next to the old one, then rename over it, so a running relay keeps its file until restart.
+    // The service and the symlinks the setup made all point at this path. The version is read from
+    // the copy, because the temporary folder may be mounted noexec.
+    const dest = realpathSync(d.execPath);
+    staged = join(dirname(dest), `.telegram-relay.new.${process.pid}`);
+    try {
+      copyFileSync(fresh, staged);
+      chmodSync(staged, 0o755);
+    } catch (e) {
+      throw new Error(`could not replace ${dest}: ${(e as Error).message}`);
+    }
+
+    const newVersion = d.run([staged, "version"]).stdout.trim();
     if (!newVersion) throw new Error("the downloaded executable does not run on this machine; nothing was changed");
     if (newVersion === d.currentVersion) {
       d.out(`update: already on the latest release (${newVersion}); nothing to do`);
@@ -206,16 +218,9 @@ export async function runUpdate(d: UpdateDeps): Promise<number> {
       return 0;
     }
 
-    // Copy next to the old one, then rename over it, so a running relay keeps its file until restart.
-    // The service and the symlinks the setup made all point at this path.
-    const dest = realpathSync(d.execPath);
-    const staged = join(dirname(dest), `.telegram-relay.new.${process.pid}`);
     try {
-      copyFileSync(fresh, staged);
-      chmodSync(staged, 0o755);
       renameSync(staged, dest);
     } catch (e) {
-      rmSync(staged, { force: true });
       throw new Error(`could not replace ${dest}: ${(e as Error).message}`);
     }
     d.out(`update: replaced ${dest}`);
@@ -228,6 +233,7 @@ export async function runUpdate(d: UpdateDeps): Promise<number> {
     d.err(`telegram-relay: update: ${(e as Error).message}`);
     return 1;
   } finally {
+    if (staged) rmSync(staged, { force: true });
     if (tmp) rmSync(tmp, { recursive: true, force: true });
   }
 }

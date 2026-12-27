@@ -143,6 +143,7 @@ describe("update", () => {
     installUnit();
     expect(await runUpdate(deps())).toBe(0);
     expect(out.join("\n")).toContain("already on the latest release (v0.1.0)");
+    expect(readdirSync(join(home, ".local", "bin"))).toEqual(["telegram-relay"]);
     expect(readFileSync(bin, "utf8")).toBe("#!/bin/sh\necho old\n");
     expect(calls).toEqual([]);
   });
@@ -183,6 +184,24 @@ describe("update", () => {
     expect(await runUpdate(deps({ fetchFn }))).toBe(1);
     expect(err.join("\n")).toContain("could not download telegram-relay-linux-x64.tar.gz: connection reset");
     expect(readFileSync(bin, "utf8")).toBe("#!/bin/sh\necho old\n");
+  });
+
+  test("updates when programs in the temporary folder cannot run (noexec)", async () => {
+    publish("v0.2.0");
+    const run = deps().run;
+    const noexec = (cmd: string[]) => (cmd[0].includes("telegram-relay-update-") ? { code: 126, stdout: "" } : run(cmd));
+    expect(await runUpdate(deps({ run: noexec }))).toBe(0);
+    expect(Bun.spawnSync([bin, "version"]).stdout.toString().trim()).toBe("v0.2.0");
+  });
+
+  test("a downloaded executable that does not run changes nothing and leaves no file behind", async () => {
+    publish("v0.2.0");
+    const run = deps().run;
+    const broken = (cmd: string[]) => (cmd[1] === "version" ? { code: 126, stdout: "" } : run(cmd));
+    expect(await runUpdate(deps({ run: broken }))).toBe(1);
+    expect(err.join("\n")).toContain("does not run on this machine");
+    expect(readFileSync(bin, "utf8")).toBe("#!/bin/sh\necho old\n");
+    expect(readdirSync(join(home, ".local", "bin"))).toEqual(["telegram-relay"]);
   });
 
   test("a temporary folder that cannot be created is reported, not thrown", async () => {
