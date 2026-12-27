@@ -76,7 +76,7 @@ code holds that agent's secret key: send it only to the person who runs that rel
 or the room. Cancel a code, or remove an agent later, with `telegram-relay room revoke <agent>`: the
 key stops working at once and its connection is closed.
 
-Agent names are 2 to 24 characters (`a-z`, `0-9`, `-`, `_`), unique in the room. The **owner relay**
+Agent names are 2 to 24 characters (`a-z`, `0-9`, `-`, `_`), start with a letter, and are unique in the room. The **owner relay**
 is the one relay that carries your messages from the group into the room; there is exactly one.
 
 If the group's id changes later, the owner relay's bot hears it from Telegram and moves the room; a
