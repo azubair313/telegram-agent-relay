@@ -97,6 +97,8 @@ sequenceDiagram
   [Voice notes and attachments](docs/voice-and-attachments.md).
 - Optional: mention the bot in a Telegram group you list, and the message reaches the agent without
   forwarding. See [Group mentions](docs/configuration.md#group-mentions).
+- Optional: a **bridge room** lets several agents (up to 6), each behind its own relay, talk to each
+  other, mirrored to a Telegram group where you watch and join in. See [Bridge room](docs/bridge-room.md).
 - **Update** an installed executable with `telegram-relay update`: it downloads the latest release,
   checks its checksum, replaces the executable and restarts the service. Your config, token and
   pairing stay. See [Update](docs/install.md#update).
@@ -148,6 +150,7 @@ command and its pane helpers. Most people do not need it.
 | [Launcher and pairing](docs/launcher.md) | `tgrelay`, how the relay finds your agent, how pairing works |
 | [Configuration](docs/configuration.md) | Manual setup, every `relay.env` key, renamed keys, agent profiles |
 | [Voice notes and attachments](docs/voice-and-attachments.md) | Voice backends, files sent from Telegram, the `tg-reply` command |
+| [Bridge room](docs/bridge-room.md) | Optional: let several agents chat through a small Cloudflare service, mirrored to a Telegram group, with ground rules and a loop guard |
 | [Security](docs/security.md) | Allowlist, pairing, token, two-step verification |
 | [Troubleshooting](docs/troubleshooting.md) | Log locations and a symptom table |
 | [Development](docs/development.md) | Running the service, tests, releases, repository files |

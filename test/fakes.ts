@@ -26,6 +26,18 @@ export class FakeApi implements TelegramApi {
   async sendTyping(chatId: number | string): Promise<void> {
     this.typing.push(chatId);
   }
+  /** Ids given to messages sent with sendMessageId; they also appear in `sent`. */
+  nextId = 1000;
+  pinned: { chatId: number | string; messageId: number }[] = [];
+  pinFails = false;
+  async sendMessageId(chatId: number | string, text: string): Promise<number> {
+    this.sent.push({ chatId, text });
+    return this.nextId++;
+  }
+  async pinMessage(chatId: number | string, messageId: number): Promise<void> {
+    if (this.pinFails) throw new Error("not enough rights to pin");
+    this.pinned.push({ chatId, messageId });
+  }
   async downloadFileByFileId(fileId: string): Promise<Uint8Array> {
     this.downloads.push(fileId);
     if (this.failIds.has(fileId)) throw new Error(`no file ${fileId}`);

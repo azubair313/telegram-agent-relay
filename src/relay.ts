@@ -53,6 +53,14 @@ export interface RelayDeps {
    * when its id is listed here and the message is the allowlisted owner's mention of the bot.
    */
   groups?: GroupSettings;
+  /** The bridge room, when this relay is in one. Absent: every path below is as it was without rooms. */
+  room?: RoomHook;
+}
+
+/** What the relay asks of the bridge room (src/room/bridge.ts). */
+export interface RoomHook {
+  /** True when the message was the room's business and nothing more should be done with it. */
+  handleGroupMessage(update: TgUpdate, msg: TgMessage): Promise<boolean>;
 }
 
 export interface GroupSettings {
@@ -299,7 +307,7 @@ export function mentionsBot(text: string, entities: TgEntity[] | undefined, botU
 }
 
 /** The text on one line with every mention of the bot removed, so the agent gets what the owner asked. */
-function withoutBotMentions(text: string, entities: TgEntity[] | undefined, botUsername: string): string {
+export function withoutBotMentions(text: string, entities: TgEntity[] | undefined, botUsername: string): string {
   const spans = (entities ?? [])
     .filter((e) => mentionsBot(text, [e], botUsername))
     .sort((a, b) => b.offset - a.offset);
@@ -415,6 +423,7 @@ export async function handleUpdate(update: TgUpdate, d: RelayDeps): Promise<void
   if (!msg) return;
 
   const senderId = msg.from?.id;
+  if (d.room && (msg.chat.type === "group" || msg.chat.type === "supergroup") && (await d.room.handleGroupMessage(update, msg))) return;
   if ((msg.chat.type === "group" || msg.chat.type === "supergroup") && d.groups?.ids.has(msg.chat.id)) {
     await handleGroupMessage(update, msg, d.groups, d);
     return;

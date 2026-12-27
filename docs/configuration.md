@@ -72,6 +72,7 @@ Linux, write full paths, and put comments on their own lines.
 | `FM_HOME` | `~/repos/firstmate` | Firstmate home. Used only when `TG_FIRSTMATE=on`. |
 | `TG_GROUP_IDS` | none (off) | Group ids where your mentions of the bot reach the agent, separated by commas or spaces. See [Group mentions](#group-mentions). |
 | `TG_GROUP_ACK` | `off` | `on` posts a short "✓ got it" in the group when a mention is relayed. |
+| `TG_ROOM_FILE` | `~/.config/telegram-relay/room.json` | Where this relay's bridge room membership is kept. The room is on only when this file exists (`telegram-relay room join`). See [Bridge room](bridge-room.md). |
 | `VOICE_BACKEND` | `none` | Voice notes: `none`, `whisper-local`, `openai-compatible`, `bedrock`. |
 | `TG_COMPOSER_WAIT_MS` | `300000` | How long to wait for the agent to be idle, or for unsent input to clear, before giving up. |
 | `TG_TYPING_MS` | `600000` | How long the typing indicator runs after a message is sent. |

@@ -89,6 +89,10 @@ export interface TelegramApi {
   getUpdates(offset: number, timeoutSec: number): Promise<TgUpdate[]>;
   sendMessage(chatId: number | string, text: string): Promise<void>;
   sendTyping(chatId: number | string): Promise<void>;
+  /** Like sendMessage, for one message that fits the limit, and returns its id. */
+  sendMessageId(chatId: number | string, text: string): Promise<number>;
+  /** Pin a message in a chat, without notifying anyone. The bot needs the right to pin. */
+  pinMessage(chatId: number | string, messageId: number): Promise<void>;
   downloadFileByFileId(fileId: string): Promise<Uint8Array>;
 }
 
@@ -145,6 +149,15 @@ export class BotApi implements TelegramApi {
     // No parse_mode: the text is sent literally, so Markdown characters
     // from firstmate are shown as written and cannot break the message.
     await this.call("sendMessage", { chat_id: chatId, text }, 30_000);
+  }
+
+  async sendMessageId(chatId: number | string, text: string): Promise<number> {
+    const sent = await this.call<{ message_id: number }>("sendMessage", { chat_id: chatId, text }, 30_000);
+    return sent.message_id;
+  }
+
+  async pinMessage(chatId: number | string, messageId: number): Promise<void> {
+    await this.call("pinChatMessage", { chat_id: chatId, message_id: messageId, disable_notification: true }, 15_000);
   }
 
   async sendTyping(chatId: number | string): Promise<void> {
