@@ -10,9 +10,9 @@
   as instructions. If you copied the reply rule into `AGENTS.md` or `CLAUDE.md` before this existed,
   add the `[telegram-quoted]` paragraph from [the snippet](agents-md-snippet.md) yourself:
   `telegram-relay update` does not touch those files. A message you forward into the group is
-  dropped, since someone else may have written it. The agent can still be fooled by text it reads, so do not quote messages from people you do
-  not trust into an agent that can run commands. Answers go to your private chat, not the group.
-  See [Group mentions](configuration.md#group-mentions).
+  dropped, since someone else may have written it. The agent can still be fooled by text it reads,
+  so do not quote messages from people you do not trust into an agent that can run commands. Answers
+  go to your private chat, not the group. See [Group mentions](configuration.md#group-mentions).
 - **Pairing.** Only from the guided setup, only while the allowlist is empty, with a single-use code
   that expires after 10 minutes. See [Pairing](launcher.md#pairing).
 - **Token.** Keep the bot token in `~/.claude/channels/telegram/.env` with mode 600. Never paste it

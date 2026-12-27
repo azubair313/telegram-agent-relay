@@ -60,7 +60,7 @@ release for the tag with these assets:
 - `telegram-relay-darwin-arm64.tar.gz`, `telegram-relay-darwin-x64.tar.gz`,
   `telegram-relay-linux-x64.tar.gz`, `telegram-relay-linux-arm64.tar.gz`: each holds one
   self-contained `telegram-relay` executable, made with `bun build --compile`;
-- `SHA256SUMS`, which `install.sh` checks every download against;
+- `SHA256SUMS`, which `install.sh` and `telegram-relay update` check every download against;
 - `install.sh`.
 
 To build locally: `scripts/build-release.sh v0.0.0-dev linux-x64` writes `dist/`.

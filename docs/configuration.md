@@ -107,13 +107,13 @@ Rules:
   Your own line comes last, as `[telegram] (group) <your text>`, with a note that it refers to the
   quoted material just before it. Quoted content is never on a `[telegram]` line.
 - A voice note, sticker, video note or the other items of an album, quoted or your own, cannot be
-  passed along from a group. Your line to the agent says so, and the bot tells you in your private
-  chat.
+  passed along from a group. Nor can a quoted message that is in another chat. Your
+  line to the agent says so, and the bot tells you in your private chat.
 - A message you forward into the group is dropped, even if its text mentions the bot: someone else
   may have written it.
 - The agent's replies go to your private chat with the bot, never into the group. With
-  `TG_GROUP_ACK=on` the bot also posts "✓ got it" in the group once your mention has reached the agent or its
-  queue.
+  `TG_GROUP_ACK=on` the bot also posts "✓ got it" in the group once your mention has reached the
+  agent or its queue.
 - With `TG_GROUP_IDS` unset, nothing changes: the relay serves your private chat only.
 
 **If you set up the relay before group mentions existed:** the reply rule you copied into your
