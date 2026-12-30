@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tg-reply - send the agent's answer to the allowlisted Telegram chat.
 #   tg-reply "<text>"        or        tg-reply < file
+#   tg-reply --photo|--document|--voice|--audio FILE [--caption TEXT]        tg-reply --help
 # Plain text, split at Telegram's 4096-character limit. Exits non-zero on failure.
 set -euo pipefail
 # Follow symlinks (such as ~/.local/bin/tg-reply from ./install.sh --setup) to the checkout.
@@ -19,5 +20,6 @@ if [ ! -x "$BUN" ]; then
   [ -n "$RELAY" ] || RELAY="$HOME/.local/bin/telegram-relay"
   if [ -x "$RELAY" ]; then exec "$RELAY" reply "$@"; fi
 fi
+CALLER_DIR="$PWD"
 cd "$HERE"
-exec "$BUN" run --no-env-file src/reply.ts -- "$@"
+TG_REPLY_CWD="$CALLER_DIR" exec "$BUN" run --no-env-file src/reply.ts -- "$@"

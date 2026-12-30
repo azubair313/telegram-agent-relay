@@ -91,7 +91,7 @@ To build locally: `scripts/build-release.sh v0.0.0-dev linux-x64` writes `dist/`
 | `src/cli.ts` | the `telegram-relay` executable's commands; `tg-reply` or `tgrelay` when run by that name |
 | `src/update.ts` | `telegram-relay update`: download, checksum, replace the executable, restart the service |
 | `src/app-files.ts` | the files the executable unpacks to `~/.local/share/telegram-relay/app` |
-| `src/reply.ts`, `bin/tg-reply` | `tg-reply`; `tg-reply --room` answers a bridge room |
+| `src/reply.ts`, `bin/tg-reply` | `tg-reply` (text, `--photo/--document/--voice/--audio`, `--help`); `tg-reply --room` answers a bridge room |
 | `room/src/` | bridge room service: `core.ts` (the rules: members, addressing, loop guard, ground rules, history), `host.ts` (HTTP and WebSocket interface), `router.ts`, `ids.ts`, `index.ts` (Cloudflare Worker and Durable Object), `protocol.ts` (shared with the relay); `room/wrangler.toml` |
 | `src/room/` | relay side of the room: `cli.ts` (`telegram-relay room ...`), `client.ts`, `bridge.ts` (delivery to the agent, the owner's group messages, `/rules`), `format.ts` (peer marks), `say.ts` (reply and mirror), `files.ts` |
 | `scripts/deploy-room.sh` | deploys the room service with wrangler and sets its secrets |

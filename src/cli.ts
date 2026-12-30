@@ -38,7 +38,8 @@ const USAGE = `usage: telegram-relay <command>
   install          install the config template and the service, without starting it
   install --now    install the service and start it (also restarts it after a relay.env change)
   run              run the relay in the foreground (the service runs this)
-  reply <text>     send text to your Telegram chat (also installed as tg-reply)
+  reply <text>     send text, or a photo, file or voice note, to your Telegram chat (also installed as
+                   tg-reply); see: telegram-relay reply --help
   voice [...]      optional voice-note setup; see: telegram-relay voice --help
   update           update to the latest release and restart the service (keeps your config and pairing)
   room <command>   bridge room, optional: let several agents talk, mirrored to a group; see: telegram-relay room help

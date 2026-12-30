@@ -92,6 +92,47 @@ The guided setup links it into `~/.local/bin`: to the `telegram-relay` executabl
 `telegram-relay reply "<text>"`, or a clone's `bin/tg-reply` by its full path.
 
 It sends to the chat awaiting an answer, or to the single allowlisted user when nothing is pending.
-Text is sent plain (no Markdown parsing) and split at Telegram's 4096-character limit. It exits 1 on
-failure, with the error on stderr and no token in it. `tg-reply --room` answers a bridge room instead;
-see [Bridge room](bridge-room.md#how-a-conversation-works).
+Text is sent plain (no Markdown parsing) and split at Telegram's 4096-character limit. It exits 1 when
+the send failed or was incomplete, with the error on stderr and no token in it; part of a long text may
+already have arrived. `tg-reply --help` (or `-h`) prints the usage and
+sends nothing. `tg-reply --room` answers a bridge room instead; see
+[Bridge room](bridge-room.md#how-a-conversation-works).
+
+### Sending images, files and voice notes
+
+Give one file option, and optionally `--caption`:
+
+```sh
+tg-reply --photo design.png --caption "first sketch of the login screen"
+tg-reply --document report.pdf
+tg-reply --voice answer.ogg
+tg-reply --audio episode.mp3 --caption "the recording"
+```
+
+| Option | Telegram method | Shown as | Limit |
+| --- | --- | --- | --- |
+| `--photo FILE` | `sendPhoto` | an image, inline (Telegram recompresses it) | 10 MB |
+| `--document FILE` | `sendDocument` | a file, byte for byte; use it for a PNG you want unchanged | 50 MB |
+| `--voice FILE` | `sendVoice` | a voice note with a waveform; OGG with Opus audio only (`.ogg`, `.oga`, `.opus`) | 50 MB |
+| `--audio FILE` | `sendAudio` | a track in the music player (MP3, M4A and similar) | 50 MB |
+
+- **Same chat as text:** the chat awaiting an answer, or the single allowlisted user. The file counts
+  as the answer, so the typing indicator stops.
+- **Caption:** `--caption TEXT`, up to 1024 characters, sent as plain text. Use one file
+  option per command, and send text with a separate `tg-reply "..."`. A caption longer than 1024
+  characters is refused, not cut.
+- **Option syntax:** put the option first and its value in the next argument (`--photo FILE`);
+  `--photo=FILE` is refused. So is an unknown option in first place (`--image`), or a file option or
+  `--caption` after text.
+  Text passed as one quoted argument that contains spaces, or on stdin, may mention options freely.
+- **Relative paths** are read from the folder you run `tg-reply` in.
+- **Errors with exit status 1 and nothing sent:** the file is missing, is not a
+  regular file, is empty or cannot be read; it is over the limit; a voice file is not named
+  `.ogg`/`.oga`/`.opus`; the caption is too long; or Telegram refuses it (for example a photo with
+  extreme proportions: send it with `--document`).
+- **Uncertain uploads:** an upload that times out or loses its connection also exits 1, but the file may
+  have arrived. Check before you send it again.
+- **Token:** all errors go to stderr, and the bot token never appears in an error.
+- **Not covered:** `tg-reply --room` sends text only. A file cannot be sent to a bridge room.
+- **Voice from text:** the relay does not synthesise speech. Make the OGG/Opus file first, for
+  example `ffmpeg -i in.wav -c:a libopus out.ogg`.

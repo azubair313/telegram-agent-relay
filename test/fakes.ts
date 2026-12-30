@@ -2,7 +2,7 @@
 
 import type { ComposerState, PrimarySession } from "../src/session.ts";
 import type { Inbox } from "../src/inbox.ts";
-import { TelegramError, type TelegramApi, type TgMessage, type TgUpdate } from "../src/telegram.ts";
+import { TelegramError, type MediaFile, type MediaKind, type TelegramApi, type TgMessage, type TgUpdate } from "../src/telegram.ts";
 
 export class FakeApi implements TelegramApi {
   sent: { chatId: number | string; text: string }[] = [];
@@ -37,6 +37,11 @@ export class FakeApi implements TelegramApi {
   async pinMessage(chatId: number | string, messageId: number): Promise<void> {
     if (this.pinFails) throw new TelegramError("pinChatMessage failed: Bad Request: not enough rights to manage pinned messages in the chat", 400);
     this.pinned.push({ chatId, messageId });
+  }
+  /** Files uploaded with sendMedia. */
+  media: { chatId: number | string; kind: MediaKind; file: MediaFile; caption?: string }[] = [];
+  async sendMedia(chatId: number | string, kind: MediaKind, file: MediaFile, caption?: string): Promise<void> {
+    this.media.push({ chatId, kind, file, caption });
   }
   async downloadFileByFileId(fileId: string): Promise<Uint8Array> {
     this.downloads.push(fileId);
