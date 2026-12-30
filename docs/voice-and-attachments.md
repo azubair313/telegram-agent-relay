@@ -121,8 +121,9 @@ tg-reply --audio episode.mp3 --caption "the recording"
 - **Caption:** `--caption TEXT`, up to 1024 characters, sent as plain text. Use one file
   option per command, and send text with a separate `tg-reply "..."`. A caption longer than 1024
   characters is refused, not cut.
-- **Option syntax:** put the option first and its value in the next argument (`--photo FILE`). An
-  unknown option in first place (`--image`), or a file option or `--caption` after text, is refused.
+- **Option syntax:** put the option first and its value in the next argument (`--photo FILE`);
+  `--photo=FILE` is refused. So is an unknown option in first place (`--image`), or a file option or
+  `--caption` after text.
   Text passed as one quoted argument that contains spaces, or on stdin, may mention options freely.
 - **Relative paths** are read from the folder you run `tg-reply` in.
 - **Errors with exit status 1 and nothing sent:** the file is missing, is not a

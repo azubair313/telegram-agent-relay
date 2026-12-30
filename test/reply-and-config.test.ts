@@ -150,6 +150,7 @@ describe("tg-reply files", () => {
     expect(parseMediaArgs(["the", "build", "passed"])).toBeNull();
     expect(parseMediaArgs(["use --photo x to send it"])).toBeNull();
     expect(parseMediaArgs(["--image is not an option"])).toBeNull();
+    expect(parseMediaArgs(["--photo=x is not supported"])).toBeNull();
   });
 
   test("an unknown first option, or a file option after text, is refused", () => {
@@ -158,6 +159,15 @@ describe("tg-reply files", () => {
     for (const flag of ["--photo", "--document", "--voice", "--audio", "--caption"]) {
       expect(() => parseMediaArgs(["here", "it is", flag, "x"])).toThrow(`${flag} cannot follow text`);
     }
+  });
+
+  test("the --option=VALUE form is refused, first or after text", () => {
+    for (const flag of ["--photo", "--document", "--voice", "--audio", "--caption"]) {
+      expect(() => parseMediaArgs([`${flag}=a.png`])).toThrow(`unknown option ${flag}=a.png`);
+      expect(() => parseMediaArgs([`${flag}=`])).toThrow(`unknown option ${flag}=`);
+      expect(() => parseMediaArgs(["here it is", `${flag}=my file.png`])).toThrow(`${flag}=my file.png cannot follow text`);
+    }
+    expect(() => parseMediaArgs(["--image=a.png"])).toThrow("unknown option --image=a.png");
   });
 
   test("malformed file requests are refused with the reason", () => {
@@ -294,7 +304,13 @@ describe("bin/tg-reply", () => {
   });
 
   test("a refused option sends nothing and keeps the chat pending", async () => {
-    for (const args of [["--image", "a.png"], ["here is the sketch", "--photo", "a.png"]]) {
+    for (const args of [
+      ["--image", "a.png"],
+      ["here is the sketch", "--photo", "a.png"],
+      ["--photo=a.png"],
+      ["--image=a.png"],
+      ["here is the sketch", "--photo=a.png"],
+    ]) {
       expect((await run(...args)).code).toBe(1);
     }
     expect(requests).toBe(0);

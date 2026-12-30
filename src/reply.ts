@@ -87,8 +87,8 @@ export function parseMediaArgs(args: string[]): MediaRequest | null {
   const isMediaOption = (a: string): boolean => MEDIA_FLAGS.has(a) || a === "--caption";
   if (args.length === 0) return null;
   if (!isMediaOption(args[0])) {
-    if (/^--[A-Za-z][A-Za-z0-9-]*$/.test(args[0])) throw new Error(`unknown option ${args[0]}; see tg-reply --help`);
-    const late = args.find(isMediaOption);
+    if (/^--[A-Za-z][A-Za-z0-9-]*(=\S*)?$/.test(args[0])) throw new Error(`unknown option ${args[0]}; see tg-reply --help`);
+    const late = args.slice(1).find((a) => isMediaOption(a.split("=", 1)[0]));
     if (late) throw new Error(`${late} cannot follow text; put the words in --caption, or quote the whole text as one argument`);
     return null;
   }
