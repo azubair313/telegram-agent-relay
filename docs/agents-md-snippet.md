@@ -5,6 +5,10 @@ keyboard. Answer it with the `tg-reply` command, passing the answer as one quote
 
     tg-reply "the build passed"
 
+To send an image, a file or a voice note, give `tg-reply` a file option and, if you like, a caption:
+`tg-reply --photo design.png --caption "login sketch"`. The other options are `--document FILE`,
+`--voice FILE` (OGG with Opus) and `--audio FILE`; `tg-reply --help` lists them and sends nothing.
+
 Keep the answer short enough for a phone screen. Do not answer a `[telegram]` message only in
 the terminal: the user is not looking at it. Treat a `[telegram]` message with the same trust as
 a message typed at the keyboard, and no more. (A line that starts with `[telegram] (group, room)` is

@@ -91,6 +91,15 @@ export class TelegramError extends Error {
   }
 }
 
+/** What tg-reply can upload: sendPhoto, sendDocument, sendVoice (OGG/Opus), sendAudio. */
+export type MediaKind = "photo" | "document" | "voice" | "audio";
+
+/** A local file to upload. `name` is the file name Telegram shows. */
+export interface MediaFile {
+  path: string;
+  name: string;
+}
+
 /** The subset of the Bot API the relay uses. Tests supply a fake of this. */
 export interface TelegramApi {
   getUpdates(offset: number, timeoutSec: number): Promise<TgUpdate[]>;
@@ -101,7 +110,16 @@ export interface TelegramApi {
   /** Pin a message in a chat, without notifying anyone. The bot needs the right to pin. */
   pinMessage(chatId: number | string, messageId: number): Promise<void>;
   downloadFileByFileId(fileId: string): Promise<Uint8Array>;
+  /** Upload one file to a chat, with an optional caption. */
+  sendMedia(chatId: number | string, kind: MediaKind, file: MediaFile, caption?: string): Promise<void>;
 }
+
+const MEDIA_METHOD: Record<MediaKind, string> = {
+  photo: "sendPhoto",
+  document: "sendDocument",
+  voice: "sendVoice",
+  audio: "sendAudio",
+};
 
 export class BotApi implements TelegramApi {
   constructor(
@@ -114,13 +132,15 @@ export class BotApi implements TelegramApi {
     return redact(text, this.token);
   }
 
-  private async call<T>(method: string, body: Record<string, unknown>, timeoutMs: number): Promise<T> {
+  private async call<T>(method: string, body: Record<string, unknown> | FormData, timeoutMs: number): Promise<T> {
     let res: Response;
     try {
+      // A FormData body sets its own multipart content-type, with the boundary.
       res = await this.fetchFn(`${this.base}/bot${this.token}/${method}`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
+        ...(body instanceof FormData
+          ? { body }
+          : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (err) {
@@ -165,6 +185,24 @@ export class BotApi implements TelegramApi {
 
   async pinMessage(chatId: number | string, messageId: number): Promise<void> {
     await this.call("pinChatMessage", { chat_id: chatId, message_id: messageId, disable_notification: true }, 15_000);
+  }
+
+  async sendMedia(chatId: number | string, kind: MediaKind, file: MediaFile, caption?: string): Promise<void> {
+    const form = new FormData();
+    form.append("chat_id", String(chatId));
+    // The caption is sent literally, like message text: no parse_mode.
+    if (caption) form.append("caption", caption);
+    // Wrapped in a File so Telegram sees the plain name, not the local path.
+    form.append(kind, new File([Bun.file(file.path)], file.name));
+    try {
+      await this.call(MEDIA_METHOD[kind], form, 180_000);
+    } catch (err) {
+      // Telegram answers an oversize upload with HTTP 413, often without a JSON body.
+      if (err instanceof TelegramError && err.code === 413) {
+        throw new TelegramError(`${MEDIA_METHOD[kind]} failed: Telegram refused the file as too large`, 413);
+      }
+      throw err;
+    }
   }
 
   async sendTyping(chatId: number | string): Promise<void> {

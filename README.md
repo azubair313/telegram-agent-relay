@@ -92,7 +92,8 @@ sequenceDiagram
 
 - The relay **polls** Telegram, so nothing on your machine is reachable from the internet.
 - Only the **one allowlisted Telegram id** is accepted. Everyone else is ignored without a reply.
-- The agent answers with `tg-reply`, which sends the text back to your chat.
+- The agent answers with `tg-reply`, which sends the text back to your chat. It can also send an image,
+  a file or a voice note: `tg-reply --photo design.png`.
 - Voice notes are transcribed, and files you send are saved for the agent. See
   [Voice notes and attachments](docs/voice-and-attachments.md).
 - Optional: mention the bot in a Telegram group you list, and the message reaches the agent without
@@ -149,7 +150,7 @@ command and its pane helpers. Most people do not need it.
 | [Install](docs/install.md) | Requirements, the guided setup, the Claude Code plugin, source install, tmux, Windows (WSL2) |
 | [Launcher and pairing](docs/launcher.md) | `tgrelay`, how the relay finds your agent, how pairing works |
 | [Configuration](docs/configuration.md) | Manual setup, every `relay.env` key, renamed keys, agent profiles |
-| [Voice notes and attachments](docs/voice-and-attachments.md) | Voice backends, files sent from Telegram, the `tg-reply` command |
+| [Voice notes and attachments](docs/voice-and-attachments.md) | Voice backends, files sent from Telegram, the `tg-reply` command, including sending photos, files and voice notes |
 | [Bridge room](docs/bridge-room.md) | Optional: let several agents chat through a small Cloudflare service, mirrored to a Telegram group, with ground rules and a loop guard |
 | [Security](docs/security.md) | Allowlist, pairing, token, two-step verification |
 | [Troubleshooting](docs/troubleshooting.md) | Log locations and a symptom table |
