@@ -1,7 +1,7 @@
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { redact, readTokenFromEnvFile } from "../src/config.ts";
 import { BotApi, TelegramError } from "../src/telegram.ts";
 import { checkMedia, main as replyMain, parseMediaArgs, resolveReplyTarget, sendMediaReply, sendReply } from "../src/reply.ts";
@@ -142,14 +142,22 @@ describe("tg-reply files", () => {
     expect(parseMediaArgs(["--photo", "a.png"])).toEqual({ kind: "photo", path: "a.png", caption: undefined });
     expect(parseMediaArgs(["--document", "a.zip", "--caption", "the build"])).toEqual({ kind: "document", path: "a.zip", caption: "the build" });
     expect(parseMediaArgs(["--caption", "hi", "--voice", "a.ogg"])).toEqual({ kind: "voice", path: "a.ogg", caption: "hi" });
-    expect(parseMediaArgs(["--audio=a.mp3", "--caption=two words"])).toEqual({ kind: "audio", path: "a.mp3", caption: "two words" });
+    expect(parseMediaArgs(["--audio", "a.mp3", "--caption", "two words"])).toEqual({ kind: "audio", path: "a.mp3", caption: "two words" });
   });
 
   test("plain text is never read as a file request", () => {
     expect(parseMediaArgs([])).toBeNull();
     expect(parseMediaArgs(["the", "build", "passed"])).toBeNull();
-    expect(parseMediaArgs(["done", "--photo", "x"])).toBeNull();
-    expect(parseMediaArgs(["--unknown"])).toBeNull();
+    expect(parseMediaArgs(["use --photo x to send it"])).toBeNull();
+    expect(parseMediaArgs(["--image is not an option"])).toBeNull();
+  });
+
+  test("an unknown first option, or a file option after text, is refused", () => {
+    expect(() => parseMediaArgs(["--unknown"])).toThrow("unknown option --unknown");
+    expect(() => parseMediaArgs(["--image", "a.png"])).toThrow("unknown option --image");
+    for (const flag of ["--photo", "--document", "--voice", "--audio", "--caption"]) {
+      expect(() => parseMediaArgs(["here", "it is", flag, "x"])).toThrow(`${flag} cannot follow text`);
+    }
   });
 
   test("malformed file requests are refused with the reason", () => {
@@ -159,6 +167,7 @@ describe("tg-reply files", () => {
     expect(() => parseMediaArgs(["--caption", "x"])).toThrow("--caption needs a file");
     expect(() => parseMediaArgs(["--photo", "a.png", "some text"])).toThrow("--caption");
     expect(() => parseMediaArgs(["--photo", "a.png", "--bogus"])).toThrow("unknown option --bogus");
+    expect(() => parseMediaArgs(["--photo", "a.png", "--caption=x"])).toThrow("unknown option --caption=x");
     expect(() => parseMediaArgs(["--photo", "a.png", "--caption", "a", "--caption", "b"])).toThrow("twice");
   });
 
@@ -219,6 +228,77 @@ describe("tg-reply files", () => {
     const path = file("a.png");
     expect(() => checkMedia({ kind: "photo", path, caption: "é".repeat(1024) })).not.toThrow();
     expect(() => checkMedia({ kind: "photo", path, caption: "x".repeat(1025) })).toThrow("caption is 1025 characters");
+  });
+});
+
+describe("bin/tg-reply", () => {
+  let server: ReturnType<typeof Bun.serve>;
+  let uploads: { name: string; text: string }[];
+  let requests: number;
+  let state: StateStore;
+
+  beforeEach(() => {
+    uploads = [];
+    requests = 0;
+    server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        requests++;
+        if (new URL(req.url).pathname.endsWith("/sendDocument")) {
+          const sent = (await req.formData()).get("document") as File;
+          uploads.push({ name: sent.name, text: await sent.text() });
+        }
+        return Response.json({ ok: true, result: {} });
+      },
+    });
+    writeFileSync(join(dir, "bot.env"), `TELEGRAM_BOT_TOKEN=${TOKEN}\n`);
+    writeFileSync(join(dir, "access.json"), '{"allowFrom": ["42"]}');
+    state = new StateStore(join(dir, "state"));
+    state.writePending({ chatId: 42, since: 0, deadline: Date.now() + 60_000 });
+    mkdirSync(join(dir, "project"));
+  });
+  afterEach(() => server.stop(true));
+
+  const run = async (...args: string[]) => {
+    const proc = Bun.spawn([join(import.meta.dir, "..", "bin", "tg-reply"), ...args], {
+      cwd: join(dir, "project"),
+      env: {
+        HOME: dir,
+        PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+        TG_ENV_FILE: join(dir, "bot.env"),
+        TG_ACCESS_FILE: join(dir, "access.json"),
+        TG_STATE_DIR: join(dir, "state"),
+        TG_API_BASE: `http://127.0.0.1:${server.port}`,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const err = await new Response(proc.stderr).text();
+    return { code: await proc.exited, err };
+  };
+
+  test("a relative path names the caller's file, even when the checkout has one of that name", async () => {
+    writeFileSync(join(dir, "project", "README.md"), "the caller's readme");
+    writeFileSync(join(dir, "project", "design.txt"), "the design");
+    expect(await run("--document", "README.md")).toEqual({ code: 0, err: "" });
+    expect(await run("--document", "./design.txt")).toEqual({ code: 0, err: "" });
+    expect(uploads).toEqual([
+      { name: "README.md", text: "the caller's readme" },
+      { name: "design.txt", text: "the design" },
+    ]);
+    const missing = await run("--document", "package.json");
+    expect(missing.code).toBe(1);
+    expect(missing.err).toContain("file not found");
+    expect(uploads).toHaveLength(2);
+  });
+
+  test("a refused option sends nothing and keeps the chat pending", async () => {
+    for (const args of [["--image", "a.png"], ["here is the sketch", "--photo", "a.png"]]) {
+      expect((await run(...args)).code).toBe(1);
+    }
+    expect(requests).toBe(0);
+    expect(state.readPending()?.chatId).toBe(42);
   });
 });
 

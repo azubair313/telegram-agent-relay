@@ -11,7 +11,7 @@
 // once the answer is sent.
 
 import { accessSync, constants, statSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, resolve } from "node:path";
 import { readAllowlist } from "./allowlist.ts";
 import { loadConfig, redact } from "./config.ts";
 import { splitMessage } from "./split.ts";
@@ -60,7 +60,9 @@ export const USAGE = `usage: tg-reply <text...>          send text to your Teleg
 
 A file option can be followed by --caption TEXT (up to 1024 characters).
 Use only one file option at a time. Text and files go to the chat awaiting an answer, or to the
-single allowlisted user. Text is split at 4096 characters. Exit status 1 means nothing was sent.
+single allowlisted user. Text is split at 4096 characters.
+Exit status 1 means the send failed or was incomplete: part of a long text, or a file whose upload
+timed out or lost its connection, may still have arrived.
 tg-reply --room "<text>" answers a bridge room instead; see docs/bridge-room.md.`;
 
 const MB = 1024 * 1024;
@@ -78,31 +80,32 @@ export interface MediaRequest {
 /**
  * Read a file request from the arguments. Returns null when the arguments are
  * plain text: a file request starts with a file option or --caption. Throws,
- * with the reason, when a request is malformed.
+ * with the reason, when a request is malformed, when the first argument is an
+ * unknown option, or when a file option or --caption comes after text.
  */
 export function parseMediaArgs(args: string[]): MediaRequest | null {
-  const flagOf = (a: string): string => a.split("=", 1)[0];
-  if (args.length === 0 || !(MEDIA_FLAGS.has(flagOf(args[0])) || flagOf(args[0]) === "--caption")) return null;
+  const isMediaOption = (a: string): boolean => MEDIA_FLAGS.has(a) || a === "--caption";
+  if (args.length === 0) return null;
+  if (!isMediaOption(args[0])) {
+    if (/^--[A-Za-z][A-Za-z0-9-]*$/.test(args[0])) throw new Error(`unknown option ${args[0]}; see tg-reply --help`);
+    const late = args.find(isMediaOption);
+    if (late) throw new Error(`${late} cannot follow text; put the words in --caption, or quote the whole text as one argument`);
+    return null;
+  }
   let kind: MediaKind | undefined;
   let path: string | undefined;
   let caption: string | undefined;
   for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    const flag = flagOf(arg);
-    if (!MEDIA_FLAGS.has(flag) && flag !== "--caption") {
+    const flag = args[i];
+    if (!isMediaOption(flag)) {
       throw new Error(
-        arg.startsWith("--")
+        flag.startsWith("--")
           ? `unknown option ${flag}; see tg-reply --help`
-          : `unexpected text "${arg}" after a file option; put the words in --caption`,
+          : `unexpected text "${flag}" after a file option; put the words in --caption`,
       );
     }
-    let value: string;
-    if (arg.includes("=")) {
-      value = arg.slice(flag.length + 1);
-    } else {
-      if (i + 1 >= args.length) throw new Error(`${flag} needs a value`);
-      value = args[++i];
-    }
+    if (i + 1 >= args.length) throw new Error(`${flag} needs a value`);
+    const value = args[++i];
     if (flag === "--caption") {
       if (caption !== undefined) throw new Error("--caption given twice");
       caption = value;
@@ -174,6 +177,7 @@ export async function main(argv: string[]): Promise<number> {
   let media: MediaRequest | null;
   try {
     media = parseMediaArgs(args);
+    if (media) media.path = resolve(process.env.TG_REPLY_CWD ?? "", media.path);
   } catch (err) {
     console.error(`tg-reply: ${(err as Error).message}`);
     return 1;

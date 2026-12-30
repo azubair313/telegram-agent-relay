@@ -20,5 +20,6 @@ if [ ! -x "$BUN" ]; then
   [ -n "$RELAY" ] || RELAY="$HOME/.local/bin/telegram-relay"
   if [ -x "$RELAY" ]; then exec "$RELAY" reply "$@"; fi
 fi
+CALLER_DIR="$PWD"
 cd "$HERE"
-exec "$BUN" run --no-env-file src/reply.ts -- "$@"
+TG_REPLY_CWD="$CALLER_DIR" exec "$BUN" run --no-env-file src/reply.ts -- "$@"
